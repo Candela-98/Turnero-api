@@ -88,14 +88,7 @@ En el arranque local con `dev`, health devolvió HTTP `200` con `status=UP` y si
 
 Usar el seed `barber-studio` de `dev` y la consola de las consultas HTTP. El seed habilita confirmación manual y exige cancelar más de tres horas antes del inicio. El ejemplo usa la zona horaria del negocio y elige un turno que supere ese límite por al menos diez minutos para completar el smoke. Si no hay un turno elegible, ampliar el rango dentro de la ventana de reserva o consultar otro servicio.
 
-Consultar las reglas y los errores en el [contrato de booking público](../mvp/api-contracts-mvp.md#public-booking) y el [contrato de cancelación](../mvp/api-contracts-mvp.md#public-cancellation-token). El smoke usa las formas comprobadas en el backend.
-
-| Sección del contrato | Diferencia comprobada |
-| --- | --- |
-| `GET /api/v1/public/businesses/{business_slug}/services` | El ejemplo del contrato usa `data`. La API devuelve `services`. |
-| `GET /api/v1/public/businesses/{business_slug}/availability` | El ejemplo usa `date` y un objeto con `slots`. La API recibe `from` y `to` y devuelve la lista de slots directamente. Los horarios devueltos son locales y se serializan sin offset. |
-| `POST /api/v1/public/businesses/{business_slug}/appointments` | El ejemplo de respuesta anida el turno en `appointment` y el token en `cancellation.token`. El `201` comprobado devuelve `appointment_id` y `cancel_token` en un objeto plano. El smoke envía el horario local devuelto por disponibilidad. |
-| `GET /api/v1/public/cancellations/{token}` | El ejemplo muestra `starts_at` y `ends_at` con offset. El resumen comprobado devuelve las horas locales del turno sin offset. |
+Los formatos de solicitud y respuesta del smoke están documentados en el [contrato de booking público](../mvp/api-contracts-mvp.md#public-booking) y el [contrato de cancelación](../mvp/api-contracts-mvp.md#public-cancellation-token).
 
 ```powershell
 $booking = "$base/api/v1/public/businesses/barber-studio"

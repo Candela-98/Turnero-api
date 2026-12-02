@@ -18,7 +18,7 @@ No reemplaza a esos documentos. Este archivo baja el MVP a URLs, DTOs, filtros, 
 
 - Version base: `/api/v1`.
 - Respuestas y requests usan JSON.
-- Fechas y horas completas usan ISO-8601 con offset o UTC, por ejemplo `2026-04-28T15:30:00-03:00`.
+- Fechas y horas completas usan ISO-8601 con offset o UTC, por ejemplo `2026-04-28T15:30:00-03:00`. Disponibilidad, reserva y consulta de cancelación públicas usan horas locales del negocio sin offset.
 - Horas sin fecha usan `HH:mm`, por ejemplo `09:00`.
 - Fechas sin hora usan `YYYY-MM-DD`.
 - Campos JSON usan `snake_case`.
@@ -1292,17 +1292,11 @@ Errores:
 
 Publico. Lista servicios activos reservables.
 
-Query params:
-
-```text
-category=Combo
-```
-
 Response `200 OK`:
 
 ```json
 {
-  "data": [
+  "services": [
     {
       "id": 20,
       "name": "Corte + barba",
@@ -1336,34 +1330,24 @@ Publico. Devuelve slots disponibles para un servicio.
 Query params:
 
 ```text
-date=2026-04-28
-service_offering_id=20
-staff_member_id=1
+from=2026-04-28&to=2026-04-28&service_offering_id=20&staff_member_id=any
 ```
 
-Para "Cualquiera disponible":
-
-```text
-staff_member_id=any
-```
+El rango de fechas es inclusivo. Para consultar un solo día, usá la misma fecha en `from` y `to`. Para un profesional específico, enviá su ID en `staff_member_id`.
 
 Response `200 OK`:
 
 ```json
-{
-  "date": "2026-04-28",
-  "service_offering_id": 20,
-  "staff_member_id": "any",
-  "timezone": "America/Argentina/Buenos_Aires",
-  "slots": [
-    {
-      "starts_at": "2026-04-28T15:30:00-03:00",
-      "ends_at": "2026-04-28T17:00:00-03:00",
-      "available_staff_member_ids": [1, 2]
-    }
-  ]
-}
+[
+  {
+    "starts_at": "2026-04-28T15:30:00",
+    "ends_at": "2026-04-28T17:00:00",
+    "available_staff_member_ids": [1, 2]
+  }
+]
 ```
+
+`starts_at` y `ends_at` son horas locales sin offset. La zona del negocio se obtiene de `business.timezone` en `booking-profile`.
 
 Reglas:
 
@@ -1375,15 +1359,15 @@ Reglas:
 
 ### POST `/api/v1/public/businesses/{business_slug}/appointments`
 
-Publico. Crea reserva sin login.
+Publico. Crea reserva sin login. Enviá el `starts_at` local devuelto por disponibilidad, sin offset.
 
 Request con profesional especifico:
 
 ```json
 {
   "service_offering_id": 20,
-  "staff_member_id": 1,
-  "starts_at": "2026-04-28T15:30:00-03:00",
+  "staff_member_id": "1",
+  "starts_at": "2026-04-28T15:30:00",
   "customer": {
     "name": "Santiago Moreno",
     "email": "santiago.moreno@mail.demo",
@@ -1399,7 +1383,7 @@ Request con cualquiera disponible:
 {
   "service_offering_id": 20,
   "staff_member_id": "any",
-  "starts_at": "2026-04-28T15:30:00-03:00",
+  "starts_at": "2026-04-28T15:30:00",
   "customer": {
     "name": "Santiago Moreno",
     "email": "santiago.moreno@mail.demo",
@@ -1412,36 +1396,15 @@ Response `201 Created`:
 
 ```json
 {
-  "appointment": {
-    "id": 100,
-    "service_offering": {
-      "id": 20,
-      "name": "Corte + barba",
-      "category": "Combo",
-      "duration_minutes": 90,
-      "price_cents": 1650000
-    },
-    "staff_member": {
-      "id": 1,
-      "name": "Mateo Ruiz",
-      "role_label": "Barbero",
-      "specialty": "Cortes clasicos y barba",
-      "avatar_url": "https://..."
-    },
-    "starts_at": "2026-04-28T15:30:00-03:00",
-    "ends_at": "2026-04-28T17:00:00-03:00",
-    "status": "PENDING",
-    "source": "PUBLIC_BOOKING"
-  },
-  "customer": {
-    "name": "Santiago Moreno",
-    "email": "santiago.moreno@mail.demo",
-    "phone_number": "+54 11 5555-5555"
-  },
-  "cancellation": {
-    "token": "public-cancel-token",
-    "expires_at": "2026-04-28T12:30:00-03:00"
-  }
+  "appointment_id": 100,
+  "service_offering_id": 20,
+  "staff_member_id": 1,
+  "starts_at": "2026-04-28T15:30:00",
+  "ends_at": "2026-04-28T17:00:00",
+  "duration_minutes": 90,
+  "price_cents": 1650000,
+  "status": "PENDING",
+  "cancel_token": "public-cancel-token"
 }
 ```
 
@@ -1475,9 +1438,9 @@ Response `200 OK`:
   "appointment": {
     "service_name": "Corte + barba",
     "staff_member_name": "Mateo Ruiz",
-    "starts_at": "2026-04-28T15:30:00-03:00",
-    "ends_at": "2026-04-28T17:00:00-03:00",
-    "status": "CONFIRMED"
+    "starts_at": "2026-04-28T15:30:00",
+    "ends_at": "2026-04-28T17:00:00",
+    "status": "PENDING"
   },
   "business": {
     "name": "Barber Studio",
@@ -1489,6 +1452,7 @@ Response `200 OK`:
 
 Notas:
 
+- `appointment.starts_at` y `appointment.ends_at` son horas locales sin offset en la zona indicada por `business.timezone`.
 - `status` representa el estado actual del appointment antes de cancelar. Puede ser `PENDING` o `CONFIRMED`.
 - Si el appointment ya esta `CANCELLED`, el endpoint debe responder error de estado invalido o `can_cancel = false`, segun la decision de UX. Decision recomendada MVP: responder `409 INVALID_STATE_TRANSITION`.
 
