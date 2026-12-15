@@ -1,8 +1,8 @@
 package com.turnero.api.controller;
 
 import com.turnero.api.auth.AdminAuthInterceptor;
-import com.turnero.api.dto.AvailabilitySlotResponseDto;
-import com.turnero.api.service.AvailabilityService;
+import com.turnero.api.dto.AdminAvailabilityResponse;
+import com.turnero.api.service.AdminAvailabilityService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,7 +12,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -27,10 +27,14 @@ public class AvailabilityControllerTest {
     private MockMvc mockMvc;
 
     @MockitoBean
-    private AvailabilityService availabilityService;
+    private AdminAvailabilityService availabilityService;
     @MockitoBean
     private AdminAuthInterceptor adminAuthInterceptor;
 
+    private static final String ZONE = "America/Argentina/Buenos_Aires";
+    private static final AdminAvailabilityResponse.Slot SLOT = new AdminAvailabilityResponse.Slot(
+            OffsetDateTime.parse("2024-06-10T09:00:00-03:00"),
+            OffsetDateTime.parse("2024-06-10T09:30:00-03:00"), true);
     private static final String BASE_URL = "/api/v1/availability/slots";
 
     @BeforeEach
@@ -39,19 +43,14 @@ public class AvailabilityControllerTest {
     }
 
     @Test
-    void getAvailableSlots_withDate_shouldReturn200AndList() throws Exception {
+    void getAvailableSlots_withDate_shouldReturn200AndEnvelope() throws Exception {
         // Given
         LocalDate date = LocalDate.of(2024, 6, 10);
         Long serviceOfferingId = 1L;
         Long staffMemberId = 2L;
 
-        AvailabilitySlotResponseDto slot = AvailabilitySlotResponseDto.builder()
-                .startsAt(LocalDateTime.of(2024, 6, 10, 9, 0))
-                .endsAt(LocalDateTime.of(2024, 6, 10, 9, 30))
-                .available(true)
-                .build();
-
-        given(availabilityService.getAvailableSlots(date, date, serviceOfferingId, staffMemberId, null)).willReturn(List.of(slot));
+        given(availabilityService.find(date, null, null, serviceOfferingId, staffMemberId, null))
+                .willReturn(new AdminAvailabilityResponse.Daily(date, serviceOfferingId, staffMemberId, ZONE, List.of(SLOT)));
 
         // When + Then
         mockMvc.perform(get(BASE_URL).param("date", "2024-06-10")
@@ -59,16 +58,20 @@ public class AvailabilityControllerTest {
                         .param("staff_member_id", "2"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].startsAt").value("2024-06-10T09:00:00"))
-                .andExpect(jsonPath("$[0].endsAt").value("2024-06-10T09:30:00"))
-                .andExpect(jsonPath("$[0].available").value(true));
+                .andExpect(jsonPath("$.date").value("2024-06-10"))
+                .andExpect(jsonPath("$.timezone").value(ZONE))
+                .andExpect(jsonPath("$.service_offering_id").value(1))
+                .andExpect(jsonPath("$.staff_member_id").value(2))
+                .andExpect(jsonPath("$.slots.length()").value(1))
+                .andExpect(jsonPath("$.slots[0].starts_at").value("2024-06-10T09:00:00-03:00"))
+                .andExpect(jsonPath("$.slots[0].ends_at").value("2024-06-10T09:30:00-03:00"))
+                .andExpect(jsonPath("$.slots[0].available").value(true));
 
-        then(availabilityService).should().getAvailableSlots(date, date, serviceOfferingId, staffMemberId, null);
+        then(availabilityService).should().find(date, null, null, serviceOfferingId, staffMemberId, null);
     }
 
     @Test
-    void getAvailableSlots_withFromAndTo_shouldReturn200AndList() throws Exception {
+    void getAvailableSlots_withFromAndTo_shouldReturn200AndEnvelope() throws Exception {
         // Given
         LocalDate from = LocalDate.of(2024, 6, 10);
         LocalDate to = LocalDate.of(2024, 6, 11);
@@ -76,19 +79,10 @@ public class AvailabilityControllerTest {
         Long staffMemberId = 2L;
         Long excludeAppointmentId = 10L;
 
-        AvailabilitySlotResponseDto slot = AvailabilitySlotResponseDto.builder()
-                .startsAt(LocalDateTime.of(2024, 6, 10, 9, 0))
-                .endsAt(LocalDateTime.of(2024, 6, 10, 9, 30))
-                .available(true)
-                .build();
-
-        given(availabilityService.getAvailableSlots(
-                from,
-                to,
-                serviceOfferingId,
-                staffMemberId,
-                excludeAppointmentId
-        )).willReturn(List.of(slot));
+        given(availabilityService.find(null, from, to, serviceOfferingId, staffMemberId, excludeAppointmentId))
+                .willReturn(new AdminAvailabilityResponse.Range(from, to, serviceOfferingId, staffMemberId, ZONE,
+                        List.of(new AdminAvailabilityResponse.Day(from, List.of(SLOT)),
+                                new AdminAvailabilityResponse.Day(to, List.of()))));
 
         // When + Then
         mockMvc.perform(get(BASE_URL)
@@ -99,12 +93,13 @@ public class AvailabilityControllerTest {
                         .param("exclude_appointment_id", "10"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].startsAt").value("2024-06-10T09:00:00"))
-                .andExpect(jsonPath("$[0].endsAt").value("2024-06-10T09:30:00"))
-                .andExpect(jsonPath("$[0].available").value(true));
+                .andExpect(jsonPath("$.from").value("2024-06-10"))
+                .andExpect(jsonPath("$.to").value("2024-06-11"))
+                .andExpect(jsonPath("$.days[0].slots[0].starts_at").value("2024-06-10T09:00:00-03:00"))
+                .andExpect(jsonPath("$.days[1].date").value("2024-06-11"))
+                .andExpect(jsonPath("$.days[1].slots").isEmpty());
 
-        then(availabilityService).should().getAvailableSlots(from, to, serviceOfferingId, staffMemberId, excludeAppointmentId);
+        then(availabilityService).should().find(null, from, to, serviceOfferingId, staffMemberId, excludeAppointmentId);
     }
 
     @Test

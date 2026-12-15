@@ -1,8 +1,10 @@
 package com.turnero.api.controller;
 
-import com.turnero.api.dto.AvailabilitySlotResponseDto;
-import com.turnero.api.openapi.ApiFindAllResponses;
-import com.turnero.api.service.AvailabilityService;
+import com.turnero.api.dto.AdminAvailabilityResponse;
+import com.turnero.api.service.AdminAvailabilityService;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.HttpStatus;
@@ -14,7 +16,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDate;
-import java.util.List;
 
 @Tag(
         name = "Availability",
@@ -24,19 +25,24 @@ import java.util.List;
 @RequestMapping("/api/v1/availability")
 public class AvailabilityController {
 
-    private final AvailabilityService availabilityService;
+    private final AdminAvailabilityService availabilityService;
 
-    public AvailabilityController(AvailabilityService availabilityService) {
+    public AvailabilityController(AdminAvailabilityService availabilityService) {
         this.availabilityService = availabilityService;
     }
 
     @Operation(
             summary = "Consultar slots disponibles",
-            description = "Obtiene los horarios disponibles para un profesional y un servicio"
+            description = "Usar date para un día o from y to para un rango inclusivo de hasta 31 días en la zona del negocio."
     )
-    @ApiFindAllResponses
+    @ApiResponse(responseCode = "200", description = "Disponibilidad diaria o por rango",
+            content = @Content(mediaType = "application/json", schema = @Schema(oneOf = {
+                    AdminAvailabilityResponse.Daily.class, AdminAvailabilityResponse.Range.class
+            })))
+    @ApiResponse(responseCode = "400", description = "Parámetros o rango inválidos")
+    @ApiResponse(responseCode = "404", description = "Servicio o profesional inexistente para el negocio")
     @GetMapping("/slots")
-    public ResponseEntity<List<AvailabilitySlotResponseDto>> getAvailableSlots(
+    public ResponseEntity<AdminAvailabilityResponse> getAvailableSlots(
             @RequestParam(required = false) LocalDate date,
             @RequestParam(required = false) LocalDate from,
             @RequestParam(required = false) LocalDate to,
@@ -46,18 +52,8 @@ public class AvailabilityController {
     ) {
         validateDateParameters(date, from, to);
 
-        var resolvedFrom = date != null ? date : from;
-        var resolvedTo = date != null ? date : to;
-
-        var availableSlots = availabilityService.getAvailableSlots(
-                resolvedFrom,
-                resolvedTo,
-                serviceOfferingId,
-                staffMemberId,
-                excludeAppointmentId
-        );
-
-        return ResponseEntity.ok(availableSlots);
+        return ResponseEntity.ok(availabilityService.find(
+                date, from, to, serviceOfferingId, staffMemberId, excludeAppointmentId));
     }
 
     private void validateDateParameters(
