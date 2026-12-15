@@ -1203,8 +1203,7 @@ Reglas de query:
 - Usar `from` y `to` para rango.
 - No enviar `date` junto con `from/to`.
 - `from` y `to` son fechas en timezone del negocio.
-- Rango maximo recomendado MVP: 31 dias.
-- Si el rango se usa para booking publico, tambien debe respetar `booking_settings.booking_window_days`.
+- Rango inclusivo de hasta 31 días calendario. Con `from=to` se mantiene la respuesta por rango. Parámetros incompatibles, rango invertido o de más de 31 días devuelven `400` con el formato de error administrativo.
 
 Response diaria `200 OK`:
 
@@ -1254,7 +1253,9 @@ Response por rango `200 OK`:
 
 Reglas:
 
-- Usa `business_hours`, `staff_working_hours`, `availability_exceptions`, appointments bloqueantes y duracion del servicio.
+- Usa `business_hours`, `staff_working_hours`, `availability_exceptions`, turnos `PENDING` y `CONFIRMED`, duración del servicio e intervalo configurado.
+- `timezone` es la zona IANA del negocio autenticado. Cada slot lleva el offset de sus extremos. Para una hora repetida se usa el primer offset. La disponibilidad omite slots con extremos inexistentes o cuya duración real cambiaría al resolver los offsets.
+- Una consulta válida sin disponibilidad responde `200` con `slots: []`. El rango incluye cada fecha solicitada en orden, también los días vacíos. Servicio y profesional se resuelven dentro del negocio.
 - `exclude_appointment_id` se usa al editar para no bloquearse contra el mismo appointment.
 
 ## Public booking

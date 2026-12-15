@@ -1,9 +1,9 @@
 package com.turnero.api.integration;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.turnero.api.config.SessionProperties;
-import com.turnero.api.dto.AvailabilitySlotResponseDto;
+import com.turnero.api.dto.AdminAvailabilityResponse;
 import com.turnero.api.dto.BusinessHoursDayRequestDto;
 import com.turnero.api.dto.BusinessHoursReplaceRequestDto;
 import com.turnero.api.model.*;
@@ -65,6 +65,9 @@ public class AvailabilityControllerIT {
     BookingSettingsRepository bookingSettingsRepository;
 
     @Autowired
+    BusinessRepository businessRepository;
+
+    @Autowired
     UserRepository userRepository;
 
     @Autowired
@@ -78,10 +81,15 @@ public class AvailabilityControllerIT {
 
     private static final String BASE_URL = "/api/v1/availability/slots";
 
+    private static final String ZONE = "America/Argentina/Buenos_Aires";
+    private Long businessId;
+
     @BeforeEach
     void setUpAdminAuth() {
+        businessId = businessRepository.save(Business.builder()
+                .name("Availability Studio").slug("availability-studio").timezone(ZONE).build()).getId();
         mockMvc = MockMvcBuilders.webAppContextSetup(webApplicationContext)
-                .defaultRequest(get("/").cookie(adminAuth().ownerSessionCookie(1L)))
+                .defaultRequest(get("/").cookie(adminAuth().ownerSessionCookie(businessId)))
                 .build();
     }
 
@@ -89,10 +97,16 @@ public class AvailabilityControllerIT {
         return new AdminAuthTestHelper(userRepository, sessionService, sessionProperties);
     }
 
+    private List<AdminAvailabilityResponse.Slot> dailySlots(String json) throws Exception {
+        return objectMapper.readerFor(AdminAvailabilityResponse.Daily.class)
+                .without(DeserializationFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
+                .<AdminAvailabilityResponse.Daily>readValue(json).slots();
+    }
+
     //region Helper Methods
     private ServiceOffering getServiceOfferingEntity(){
         return ServiceOffering.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .name("Corte")
                 .durationMinutes(30)
                 .priceCents(15000)
@@ -101,7 +115,7 @@ public class AvailabilityControllerIT {
 
     private StaffMember getStaffMemberEntity() {
         return StaffMember.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .name("Maria Gomez")
                 .specialty("Corte")
                 .build();
@@ -109,7 +123,7 @@ public class AvailabilityControllerIT {
 
     private BookingSettings getBookingSettingsEntity() {
         return BookingSettings.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .publicBookingEnabled(true)
                 .requiresCustomerLogin(false)
                 .bookingWindowDays(30)
@@ -125,7 +139,7 @@ public class AvailabilityControllerIT {
 
     private BusinessHours getBusinessHoursEntity(LocalDate date) {
         return BusinessHours.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .dayOfWeek(DayOfWeek.valueOf(date.getDayOfWeek().name()))
                 .opensAt(LocalTime.of(9, 0))
                 .closesAt(LocalTime.of(10, 0))
@@ -168,23 +182,22 @@ public class AvailabilityControllerIT {
         // Then
         String json = result.getResponse().getContentAsString();
 
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {
-        });
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
 
         assertThat(response).hasSize(2);
-        assertThat(response.get(0).getStartsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 0)));
-        assertThat(response.get(0).getEndsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
-        assertThat(response.get(0).isAvailable()).isTrue();
-        assertThat(response.get(1).getStartsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
-        assertThat(response.get(1).getEndsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(10, 0)));
-        assertThat(response.get(1).isAvailable()).isTrue();
+        assertThat(response.get(0).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 0)));
+        assertThat(response.get(0).endsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
+        assertThat(response.get(0).available()).isTrue();
+        assertThat(response.get(1).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
+        assertThat(response.get(1).endsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(10, 0)));
+        assertThat(response.get(1).available()).isTrue();
     }
 
     @Test
     void getAvailableSlots_whenBusinessIsClosed_returnsEmptyList() throws Exception{
         // Given
         BusinessHours closedBusinessHours = BusinessHours.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .dayOfWeek(DayOfWeek.MONDAY)
                 .isClosed(true)
                 .build();
@@ -207,7 +220,7 @@ public class AvailabilityControllerIT {
 
         // Then
         String json = result.getResponse().getContentAsString();
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {});
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
         assertThat(response).isEmpty();
     }
 
@@ -225,11 +238,11 @@ public class AvailabilityControllerIT {
                         .param("service_offering_id", serviceOffering.getId().toString())
                         .param("staff_member_id", staffMember.getId().toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(2));
+                .andExpect(jsonPath("$.slots.length()").value(2));
 
         mockMvc.perform(put("/api/v1/business-hours")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .cookie(adminAuth().ownerSessionCookie(1L))
+                        .cookie(adminAuth().ownerSessionCookie(businessId))
                         .content(objectMapper.writeValueAsString(fullWeekWithMondayClosed())))
                 .andExpect(status().isOk());
 
@@ -238,7 +251,31 @@ public class AvailabilityControllerIT {
                         .param("service_offering_id", serviceOffering.getId().toString())
                         .param("staff_member_id", staffMember.getId().toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(0));
+                .andExpect(jsonPath("$.slots.length()").value(0));
+    }
+
+    @Test
+    void rangeIncludesEveryDayInOrderAndSupportsExactly31Days() throws Exception {
+        LocalDate from = LocalDate.of(2026, 8, 3);
+        var service = servOfferingRepository.save(getServiceOfferingEntity());
+        var staff = staffMemberRepository.save(getStaffMemberEntity());
+        bookingSettingsRepository.save(getBookingSettingsEntity());
+        businessHoursRepository.save(getBusinessHoursEntity(from));
+        staffWorkingHoursRepository.save(getStaffWorkingHoursEntity(staff.getId(), from));
+
+        for (int days : List.of(1, 31)) {
+            LocalDate to = from.plusDays(days - 1);
+            mockMvc.perform(get(BASE_URL)
+                            .param("from", from.toString()).param("to", to.toString())
+                            .param("service_offering_id", service.getId().toString())
+                            .param("staff_member_id", staff.getId().toString()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.date").doesNotExist())
+                    .andExpect(jsonPath("$.timezone").value(ZONE))
+                    .andExpect(jsonPath("$.days.length()").value(days))
+                    .andExpect(jsonPath("$.days[0].slots[0].starts_at").value("2026-08-03T09:00:00-03:00"))
+                    .andExpect(jsonPath("$.days[" + (days - 1) + "].date").value(to.toString()));
+        }
     }
 
     private BusinessHoursReplaceRequestDto fullWeekWithMondayClosed() {
@@ -285,7 +322,7 @@ public class AvailabilityControllerIT {
 
         // Then
         String json = result.getResponse().getContentAsString();
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {});
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
         assertThat(response).isEmpty();
     }
 
@@ -300,7 +337,7 @@ public class AvailabilityControllerIT {
         staffWorkingHoursRepository.save(getStaffWorkingHoursEntity(staffMember.getId(), date));
 
         Appointment pendingAppointment = Appointment.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .serviceOfferingId(serviceOffering.getId())
                 .staffMemberId(staffMember.getId())
                 .startsAt(LocalDateTime.of(date, LocalTime.of(9, 0)))
@@ -321,10 +358,10 @@ public class AvailabilityControllerIT {
 
         // Then
         String json = result.getResponse().getContentAsString();
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {});
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
         assertThat(response).hasSize(1);
-        assertThat(response.get(0).getStartsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
-        assertThat(response.get(0).getEndsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(10, 0)));
+        assertThat(response.get(0).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
+        assertThat(response.get(0).endsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(10, 0)));
     }
 
     @Test
@@ -338,7 +375,7 @@ public class AvailabilityControllerIT {
         staffWorkingHoursRepository.save(getStaffWorkingHoursEntity(staffMember.getId(), date));
 
         Appointment confirmedAppointment = Appointment.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .serviceOfferingId(serviceOffering.getId())
                 .staffMemberId(staffMember.getId())
                 .startsAt(LocalDateTime.of(date, LocalTime.of(9, 0)))
@@ -359,10 +396,10 @@ public class AvailabilityControllerIT {
 
         // Then
         String json = result.getResponse().getContentAsString();
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {});
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
         assertThat(response).hasSize(1);
-        assertThat(response.get(0).getStartsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
-        assertThat(response.get(0).getEndsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(10, 0)));
+        assertThat(response.get(0).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
+        assertThat(response.get(0).endsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(10, 0)));
     }
 
     @Test
@@ -376,7 +413,7 @@ public class AvailabilityControllerIT {
         staffWorkingHoursRepository.save(getStaffWorkingHoursEntity(staffMember.getId(), date));
 
         Appointment nonBlockingAppointment = Appointment.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .serviceOfferingId(serviceOffering.getId())
                 .staffMemberId(staffMember.getId())
                 .startsAt(LocalDateTime.of(date, LocalTime.of(9, 0)))
@@ -397,7 +434,7 @@ public class AvailabilityControllerIT {
 
         // Then
         String json = result.getResponse().getContentAsString();
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {});
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
         assertThat(response).hasSize(2);
     }
 
@@ -412,7 +449,7 @@ public class AvailabilityControllerIT {
         staffWorkingHoursRepository.save(getStaffWorkingHoursEntity(staffMember.getId(), date));
 
         Appointment completedAppointment = Appointment.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .serviceOfferingId(serviceOffering.getId())
                 .staffMemberId(staffMember.getId())
                 .startsAt(LocalDateTime.of(date, LocalTime.of(9, 0)))
@@ -433,7 +470,7 @@ public class AvailabilityControllerIT {
 
         // Then
         String json = result.getResponse().getContentAsString();
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {});
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
         assertThat(response).hasSize(2);
     }
 
@@ -448,7 +485,7 @@ public class AvailabilityControllerIT {
         staffWorkingHoursRepository.save(getStaffWorkingHoursEntity(staffMember.getId(), date));
 
         Appointment noShowAppointment = Appointment.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .serviceOfferingId(serviceOffering.getId())
                 .staffMemberId(staffMember.getId())
                 .startsAt(LocalDateTime.of(date, LocalTime.of(9, 0)))
@@ -469,7 +506,7 @@ public class AvailabilityControllerIT {
 
         // Then
         String json = result.getResponse().getContentAsString();
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {});
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
         assertThat(response).hasSize(2);
     }
 
@@ -505,7 +542,7 @@ public class AvailabilityControllerIT {
         staffWorkingHoursRepository.save(getStaffWorkingHoursEntity(staffMember.getId(), date));
 
         Appointment pendingAppointment = Appointment.builder()
-                .businessId(1L)
+                .businessId(businessId)
                 .serviceOfferingId(serviceOffering.getId())
                 .staffMemberId(staffMember.getId())
                 .startsAt(LocalDateTime.of(date, LocalTime.of(9, 0)))
@@ -530,11 +567,10 @@ public class AvailabilityControllerIT {
         // Then
         String json = result.getResponse().getContentAsString();
 
-        List<AvailabilitySlotResponseDto> response = objectMapper.readValue(json, new TypeReference<>() {
-        });
+        List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
 
         assertThat(response).hasSize(2);
-        assertThat(response.get(0).getStartsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 0)));
-        assertThat(response.get(1).getStartsAt()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
+        assertThat(response.get(0).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 0)));
+        assertThat(response.get(1).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
     }
 }

@@ -385,3 +385,11 @@ Implementación local en `feature/TURN-98-service-removal`, basada en TURN-96. Q
 - 18 tests del script aprobados; evidencia docs/qa/turn-90/local-seed-verification.md. Verificación visual del usuario y PR del ajuste pendientes. Esta ejecución cierra la verificación autenticada que había quedado pendiente al integrar #87.
 
 - Publicación directa del ajuste en develop autorizada por el usuario el 2026-10-24 («subilo directo a develop»), reemplazando el PR pendiente. Base remota ffccca4 sin avances adicionales; 18 pruebas Python repetidas y aprobadas. Sin consulta de CI ni cambios adicionales en la DB.
+
+## TURN-92 — Contrato de disponibilidad administrativa (2026-12-15)
+
+- `GET /api/v1/availability/slots` devuelve el contrato diario o por rango documentado en `api-contracts-mvp.md`, con zona IANA del negocio y offsets por slot. Los días sin disponibilidad se devuelven con un arreglo vacío.
+- La disponibilidad administrativa reutiliza el cálculo existente de horarios, excepciones, duración, intervalo y bloqueos. Las consultas de rango incluyen hasta 31 días calendario y la exclusión de un turno se aplica a los bloqueos de la selección vigente.
+- El script de turnos locales usa el rango al planificar y la respuesta diaria antes de cada alta. Public booking conserva su contrato.
+- Para TURN-71, enviar `date` con servicio y profesional en la vista diaria. Usar `from`/`to` para rango y enviar `exclude_appointment_id` al reprogramar. Conservar los offsets y distinguir el arreglo vacío de una respuesta de error.
+- QA local: `make test` aprobó 807 pruebas, con 5 omitidas por la suite y sin fallas. La prueba HTTP de TURN-92 sobre PostgreSQL verificó rango, offsets, aislamiento entre negocios y exclusión del turno al editar. `make test-local-appointments` aprobó las 18 pruebas del script, con simulación, aplicación y reejecución.

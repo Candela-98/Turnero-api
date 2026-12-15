@@ -24,6 +24,7 @@ class FakeApi:
         self.customers = [{"id": i, "status": "ACTIVE"} for i in range(1, 5)]
         self.services = [{"id": 1, "status": "ACTIVE", "duration_minutes": 30, "price_cents": 5000}]
         self.closed = set()
+        self.zone = ZONE
 
     def pages(self, path, **params):
         if path == "/staff-members":
@@ -34,7 +35,7 @@ class FakeApi:
 
     def request(self, path, params=None, body=None):
         if path == "/business":
-            return {"id": 1, "timezone": ZONE.key}
+            return {"id": 1, "timezone": self.zone.key}
         if path.endswith("/service-offerings"):
             return self.services
         if path.startswith("/staff-members/"):
@@ -44,18 +45,24 @@ class FakeApi:
         if path == "/availability/slots":
             start = datetime.fromisoformat(params.get("from", params.get("date")))
             end = datetime.fromisoformat(params.get("to", params.get("date")))
-            slots = []
+            days = []
             while start <= end:
+                slots = []
                 if start.date() not in self.closed:
                     for i in range(18):
-                        begin = start.replace(hour=9) + timedelta(minutes=30*i)
+                        begin = start.replace(hour=9, tzinfo=self.zone) + timedelta(minutes=30*i)
                         finish = begin + timedelta(minutes=30)
                         if not any(a["staff_member_id"] == params["staff_member_id"] and
                                    seed.overlaps(seed.instant(begin.isoformat(), ZONE), seed.instant(finish.isoformat(), ZONE), a, ZONE)
                                    for a in self.rows if a["status"] in ("PENDING", "CONFIRMED")):
-                            slots.append({"startsAt": begin.isoformat(), "endsAt": finish.isoformat(), "available": True})
+                            slots.append({"starts_at": begin.isoformat(), "ends_at": finish.isoformat(), "available": True})
+                days.append({"date": start.date().isoformat(), "slots": slots})
                 start += timedelta(days=1)
-            return slots
+            metadata = {key: params[key] for key in ("staff_member_id", "service_offering_id")}
+            metadata["timezone"] = self.zone.key
+            if "date" in params:
+                return {**metadata, **days[0]}
+            return {**metadata, "from": params["from"], "to": params["to"], "days": days}
         if path == "/appointments":
             if self.fail_after is not None and self.posts == self.fail_after:
                 raise seed.SeedError("Simulated HTTP 409")
@@ -141,8 +148,7 @@ class SeedTests(unittest.TestCase):
 
     def test_today_is_business_date_not_machine_date(self):
         api = FakeApi()
-        original = api.request
-        api.request = lambda path, *a, **kw: {"id": 1, "timezone": "Pacific/Honolulu"} if path == "/business" else original(path, *a, **kw)
+        api.zone = ZoneInfo("Pacific/Honolulu")
         with redirect_stdout(io.StringIO()):
             plan = seed.seed(api, 1, 3, now=datetime(2029, 10, 23, 1, tzinfo=timezone.utc))
         self.assertEqual(min(p["startsAt"][:10] for p in plan), "2029-10-22")
