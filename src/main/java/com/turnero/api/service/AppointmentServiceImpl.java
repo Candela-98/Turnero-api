@@ -13,6 +13,11 @@ import com.turnero.api.model.Appointment;
 import com.turnero.api.model.Customer;
 import com.turnero.api.model.ServiceOffering;
 import com.turnero.api.model.enums.StaffMemberStatus;
+import com.turnero.api.model.enums.AppointmentSource;
+import com.turnero.api.model.enums.CustomerStatus;
+import com.turnero.api.model.enums.ServiceOfferingStatus;
+import com.turnero.api.repository.BusinessRepository;
+import com.turnero.api.repository.StaffServiceOfferingRepository;
 
 import com.turnero.api.model.enums.AppointmentStatus;
 import com.turnero.api.repository.AppointmentRepository;
@@ -24,7 +29,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 
 @Slf4j
@@ -40,37 +48,16 @@ public class AppointmentServiceImpl implements AppointmentService {
     private final AppointmentMapper appointmentMapper;
 
 
-    private Long resolveCustomerId(AppointmentRequestDto request, Long businessId) {
-        if (request.getCustomerId() != null) {
-            return request.getCustomerId();
-        }
+    private final BusinessRepository businesses;
+    private final StaffServiceOfferingRepository staffServices;
+    private final AvailabilityService availability;
+    private final CustomerService customerService;
 
-        Customer customer = Customer.builder()
-                .businessId(businessId)
-                .name(request.getCustomerName())
-                .email(request.getCustomerEmail())
-                .build();
-
-        Customer savedCustomer = customerRepository.save(customer);
-
-        return savedCustomer.getId();
-    }
-
-    private void lockActiveStaff(Long id, Long businessId) {
-        var member = staffMemberRepository.findByIdAndBusinessIdForUpdate(id, businessId)
-                .orElseThrow(() -> new ResourceNotFoundException("Staff member not found."));
-        if (member.getStatus() != StaffMemberStatus.ACTIVE) throw new InvalidStateTransitionException("Staff member is not active");
-    }
-
-    private void validateReferences(Appointment appointment, Long businessId) {
-        if (!customerRepository.existsByIdAndBusinessId(appointment.getCustomerId(), businessId)) {
-            throw new ResourceNotFoundException("Customer not found.");
-        }
-        if (!serviceRepository.existsByIdAndBusinessId(appointment.getServiceOfferingId(), businessId)) {
-            throw new ResourceNotFoundException("Service offering not found.");
-        }
-        if (!staffMemberRepository.existsByIdAndBusinessId(appointment.getStaffMemberId(), businessId)) {
-            throw new ResourceNotFoundException("Staff member not found.");
+    private void validateExistingCustomer(Long id, Long businessId) {
+        var customer = customerRepository.findByIdAndBusinessIdForUpdate(id, businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Customer not found."));
+        if (customer.getStatus() != CustomerStatus.ACTIVE) {
+            throw new InvalidStateTransitionException("Customer is not active.");
         }
     }
 
@@ -98,34 +85,61 @@ public class AppointmentServiceImpl implements AppointmentService {
     @Override
     @Transactional
     public AppointmentResponseDto saveAppointment(AppointmentRequestDto request) {
+        if ((request.getCustomerId() == null) == (request.getCustomer() == null)) {
+            throw new IllegalArgumentException("Provide exactly one of customer_id or customer.");
+        }
+        if (request.getStatus() != AppointmentStatus.PENDING && request.getStatus() != AppointmentStatus.CONFIRMED) {
+            throw new IllegalArgumentException("Initial status must be PENDING or CONFIRMED.");
+        }
+
         Long businessId = currentBusinessContext.getCurrentBusinessId();
+        ZoneId zone = ZoneId.of(businesses.findById(businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Business not found.")).getTimezone());
+        var requestedStart = request.getStartsAt();
+        var startsAt = requestedStart.atZoneSameInstant(zone).toLocalDateTime();
+        if (!requestedStart.toInstant().isAfter(Instant.now())
+                || !startsAt.atZone(zone).toInstant().equals(requestedStart.toInstant())) {
+            throw new IllegalArgumentException("Start time must be future and representable in the business timezone.");
+        }
 
-        Long customerId = resolveCustomerId(request, businessId);
+        var staff = staffMemberRepository.findByIdAndBusinessIdForUpdate(request.getStaffMemberId(), businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Staff member not found."));
+        var service = serviceRepository.findForShare(request.getServiceOfferingId(), businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Service offering not found."));
+        if (staff.getStatus() != StaffMemberStatus.ACTIVE || service.getStatus() != ServiceOfferingStatus.ACTIVE
+                || !staffServices.existsByStaffMemberIdAndServiceOfferingId(staff.getId(), service.getId())) {
+            throw new AppointmentOverlapException("The professional does not offer the selected service.",
+                    "STAFF_SERVICE_MISMATCH");
+        }
 
-        Appointment appointment = appointmentMapper.toEntity(request);
-        appointment.setBusinessId(businessId);
-        appointment.setCustomerId(customerId);
+        Long customerId = request.getCustomerId();
+        if (customerId != null) validateExistingCustomer(customerId, businessId);
 
-        validateReferences(appointment, businessId);
-        lockActiveStaff(appointment.getStaffMemberId(), businessId);
+        var endsAt = startsAt.plusMinutes(service.getDurationMinutes());
+        var date = startsAt.toLocalDate();
+        var zonedEnd = endsAt.atZone(zone);
+        boolean representable = zonedEnd.toLocalDateTime().equals(endsAt)
+                && Duration.between(requestedStart, zonedEnd).equals(Duration.ofMinutes(service.getDurationMinutes()));
+        boolean available = representable && availability.getAvailableSlotsForBusiness(businessId, date, date, service.getId(), staff.getId(), null)
+                .stream().anyMatch(slot -> slot.isAvailable() && startsAt.equals(slot.getStartsAt())
+                        && endsAt.equals(slot.getEndsAt()));
+        if (!available || !requestedStart.toInstant().isAfter(Instant.now())) {
+            throw new AppointmentOverlapException("The selected slot is not available.", "SLOT_UNAVAILABLE");
+        }
 
-        validateNoOverlap(
-                appointment.getStaffMemberId(),
-                appointment.getStartsAt(),
-                appointment.getDurationMinutes(),
-                null,
-                businessId
-        );
-
-        LocalDateTime now = LocalDateTime.now();
-        appointment.setCreatedAt(now);
-        appointment.setUpdatedAt(now);
-
-        Appointment savedAppointment = appointmentRepository.save(appointment);
-
-        log.info("Appointment created with id={} businessId={}", savedAppointment.getId(), businessId);
-
-        return appointmentMapper.toResponseDto(savedAppointment);
+        if (customerId == null) {
+            var customer = request.getCustomer();
+            customerId = customerService.saveCustomer(Customer.builder().name(customer.getName())
+                    .email(customer.getEmail()).phoneNumber(customer.getPhoneNumber()).build()).getId();
+        }
+        var now = LocalDateTime.now(zone);
+        var appointment = Appointment.builder().businessId(businessId).customerId(customerId)
+                .staffMemberId(staff.getId()).serviceOfferingId(service.getId()).source(AppointmentSource.ADMIN)
+                .startsAt(startsAt).endsAt(endsAt).durationMinutes(service.getDurationMinutes())
+                .priceCents(service.getPriceCents()).status(request.getStatus())
+                .customerNotes(request.getCustomerNotes()).internalNotes(request.getInternalNotes())
+                .createdAt(now).updatedAt(now).build();
+        return appointmentMapper.toResponseDto(appointmentRepository.save(appointment));
     }
 
     @Override

@@ -393,3 +393,7 @@ Implementación local en `feature/TURN-98-service-removal`, basada en TURN-96. Q
 - El script de turnos locales usa el rango al planificar y la respuesta diaria antes de cada alta. Public booking conserva su contrato.
 - Para TURN-71, enviar `date` con servicio y profesional en la vista diaria. Usar `from`/`to` para rango y enviar `exclude_appointment_id` al reprogramar. Conservar los offsets y distinguir el arreglo vacío de una respuesta de error.
 - QA local: `make test` aprobó 807 pruebas, con 5 omitidas por la suite y sin fallas. La prueba HTTP de TURN-92 sobre PostgreSQL verificó rango, offsets, aislamiento entre negocios y exclusión del turno al editar. `make test-local-appointments` aprobó las 18 pruebas del script, con simulación, aplicación y reejecución.
+
+## TURN-105 — Alta administrativa de turnos
+
+El alta recibe cliente existente o rápido y un horario con offset. El backend valida el negocio, la asignación y la disponibilidad bajo el bloqueo del profesional. Persiste duración, precio, fin y origen calculados. El cliente rápido se guarda en la misma transacción. El script local usa el contrato de alta actualizado.

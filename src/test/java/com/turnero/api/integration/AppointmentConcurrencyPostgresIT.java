@@ -1,6 +1,14 @@
 package com.turnero.api.integration;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.turnero.api.context.CurrentBusinessContext;
+import com.turnero.api.controller.AppointmentController;
+import com.turnero.api.dto.CustomerRequestDto;
+import com.turnero.api.exception.GlobalExceptionHandler;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.turnero.api.dto.AppointmentRequestDto;
 import com.turnero.api.dto.PublicAppointmentCustomerRequestDto;
 import com.turnero.api.dto.PublicAppointmentRequestDto;
@@ -43,6 +51,9 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
@@ -84,6 +95,8 @@ class AppointmentConcurrencyPostgresIT {
     }
 
     @Autowired AppointmentService admin;
+    @Autowired AppointmentController controller;
+    @Autowired ObjectMapper json;
     @Autowired PublicBookingService booking;
     @Autowired AppointmentRepository appointments;
     @Autowired BusinessRepository businesses;
@@ -138,6 +151,17 @@ class AppointmentConcurrencyPostgresIT {
                 assignments.saveAndFlush(StaffServiceOffering.builder()
                         .staffMemberId(staffId).serviceOfferingId(serviceOfferingId).build());
             }
+            settings.saveAndFlush(BookingSettings.builder().businessId(businessId).publicBookingEnabled(true)
+                    .requiresCustomerLogin(false).bookingWindowDays(30).minNoticeHours(0)
+                    .cancellationNoticeHours(0).slotIntervalMinutes(15)
+                    .manualConfirmationEnabled(false).createdAt(now).updatedAt(now).build());
+            var day = com.turnero.api.model.enums.DayOfWeek.valueOf(startsAt.getDayOfWeek().name());
+            businessHours.saveAndFlush(BusinessHours.builder().businessId(businessId).dayOfWeek(day)
+                    .isClosed(false).opensAt(LocalTime.of(9, 0)).closesAt(LocalTime.of(18, 0)).build());
+            for (Long staffId : List.of(staffMemberId, secondStaffMemberId)) {
+                workingHours.saveAndFlush(StaffWorkingHours.builder().staffMemberId(staffId).dayOfWeek(day)
+                        .isAvailable(true).startsAt(LocalTime.of(9, 0)).endsAt(LocalTime.of(18, 0)).build());
+            }
             firstCustomerId = persistCustomer("First customer", "first-" + fixtureId + "@example.com",
                     "111111111", now);
             secondCustomerId = persistCustomer("Second customer", "second-" + fixtureId + "@example.com",
@@ -164,26 +188,16 @@ class AppointmentConcurrencyPostgresIT {
         return adminRequest(customerId, staffMemberId, startsAt);
     }
 
-    // Deliberately coherent snapshots: TURN-105/109 input invariants are not repaired by these tests.
     AppointmentRequestDto adminRequest(Long customerId, Long requestedStaffId, LocalDateTime requestedStart) {
         return AppointmentRequestDto.builder().customerId(customerId).staffMemberId(requestedStaffId)
-                .serviceOfferingId(serviceOfferingId).startsAt(requestedStart)
-                .endsAt(requestedStart.plusMinutes(DURATION_MINUTES)).durationMinutes(DURATION_MINUTES)
-                .priceCents(PRICE_CENTS).status(AppointmentStatus.CONFIRMED).source(AppointmentSource.ADMIN).build();
+                .serviceOfferingId(serviceOfferingId).startsAt(requestedStart.atZone(BUSINESS_ZONE).toOffsetDateTime())
+                .status(AppointmentStatus.CONFIRMED).build();
     }
 
     private void preparePublicBooking(boolean manualConfirmation) {
-        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         newTransaction().executeWithoutResult(status -> {
-            settings.saveAndFlush(BookingSettings.builder().businessId(businessId).publicBookingEnabled(true)
-                    .requiresCustomerLogin(false).bookingWindowDays(30).minNoticeHours(0)
-                    .cancellationNoticeHours(0).slotIntervalMinutes(15)
-                    .manualConfirmationEnabled(manualConfirmation).createdAt(now).updatedAt(now).build());
-            var day = com.turnero.api.model.enums.DayOfWeek.valueOf(startsAt.getDayOfWeek().name());
-            businessHours.saveAndFlush(BusinessHours.builder().businessId(businessId).dayOfWeek(day)
-                    .isClosed(false).opensAt(LocalTime.of(9, 0)).closesAt(LocalTime.of(18, 0)).build());
-            workingHours.saveAndFlush(StaffWorkingHours.builder().staffMemberId(staffMemberId).dayOfWeek(day)
-                    .isAvailable(true).startsAt(LocalTime.of(9, 0)).endsAt(LocalTime.of(18, 0)).build());
+            var config = settings.findByBusinessId(businessId).orElseThrow();
+            config.setManualConfirmationEnabled(manualConfirmation);
         });
     }
 
@@ -230,6 +244,96 @@ class AppointmentConcurrencyPostgresIT {
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
         assertThat(persistedAppointments()).hasSize(1);
         assertThat(tokenCount()).isZero();
+    }
+
+    @Test
+    void adminHttpCreatesQuickCustomerAndDerivesSnapshots() throws Exception {
+        var request = quickCustomerRequest();
+        http().perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.durationMinutes").value(DURATION_MINUTES))
+                .andExpect(jsonPath("$.priceCents").value(PRICE_CENTS))
+                .andExpect(jsonPath("$.source").value("ADMIN"));
+        var customer = customers.findAllByBusinessId(businessId).stream()
+                .filter(candidate -> "quick@example.test".equals(candidate.getEmail())).findFirst().orElseThrow();
+        assertThat(customer.getStatus()).isEqualTo(CustomerStatus.ACTIVE);
+        assertThat(persistedAppointments()).singleElement().satisfies(saved -> {
+            assertThat(saved.getCustomerId()).isEqualTo(customer.getId());
+            assertThat(saved.getStartsAt()).isEqualTo(startsAt);
+            assertThat(saved.getEndsAt()).isEqualTo(startsAt.plusMinutes(DURATION_MINUTES));
+        });
+    }
+
+    @Test
+    void adminHttpRejectsConflictWithoutCreatingQuickCustomer() throws Exception {
+        admin.saveAppointment(firstRequest);
+        http().perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(quickCustomerRequest())))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SLOT_UNAVAILABLE"));
+        assertThat(customerCount("quick@example.test")).isZero();
+        assertThat(persistedAppointments()).hasSize(1);
+    }
+
+    @Test
+    void adminRejectionOfAnUnassignedServiceAndOutsideHoursLeavesNoWrites() throws Exception {
+        var request = quickCustomerRequest();
+        request.setStartsAt(startsAt.withHour(19).atZone(BUSINESS_ZONE).toOffsetDateTime());
+        http().perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(request)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SLOT_UNAVAILABLE"));
+        assignments.deleteAll(assignments.findAllByStaffMemberId(staffMemberId));
+        http().perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(quickCustomerRequest())))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STAFF_SERVICE_MISMATCH"));
+        assertThat(customerCount("quick@example.test")).isZero();
+        assertThat(persistedAppointments()).isEmpty();
+    }
+
+    @Test
+    void rollbackOfQuickCustomerBookingRemovesBothWrites() {
+        newTransaction().executeWithoutResult(transaction -> {
+            admin.saveAppointment(quickCustomerRequest());
+            assertThat(customerCount("quick@example.test")).isEqualTo(1);
+            transaction.setRollbackOnly();
+        });
+        assertThat(customerCount("quick@example.test")).isZero();
+        assertThat(persistedAppointments()).isEmpty();
+    }
+
+    @Test
+    void foreignReferencesAreRejectedInTheAuthenticatedBusiness() {
+        long authenticatedBusiness = businessId;
+        long foreignBusiness = jdbc.queryForObject("""
+                INSERT INTO businesses(name,slug,timezone,status,onboarding_status,created_at,updated_at)
+                VALUES ('Foreign',?,'UTC','ACTIVE','READY',now(),now()) RETURNING id
+                """, Long.class, UUID.randomUUID().toString());
+        jdbc.update("UPDATE customers SET business_id = ? WHERE id = ?", foreignBusiness, firstCustomerId);
+        assertThatThrownBy(() -> admin.saveAppointment(firstRequest))
+                .isInstanceOf(com.turnero.api.exception.ResourceNotFoundException.class);
+        jdbc.update("UPDATE customers SET business_id = ? WHERE id = ?", authenticatedBusiness, firstCustomerId);
+        jdbc.update("UPDATE service_offerings SET business_id = ? WHERE id = ?", foreignBusiness, serviceOfferingId);
+        assertThatThrownBy(() -> admin.saveAppointment(firstRequest))
+                .isInstanceOf(com.turnero.api.exception.ResourceNotFoundException.class);
+        jdbc.update("UPDATE service_offerings SET business_id = ? WHERE id = ?", authenticatedBusiness, serviceOfferingId);
+        jdbc.update("UPDATE staff_members SET business_id = ? WHERE id = ?", foreignBusiness, staffMemberId);
+        assertThatThrownBy(() -> admin.saveAppointment(firstRequest))
+                .isInstanceOf(com.turnero.api.exception.ResourceNotFoundException.class);
+        assertThat(persistedAppointments()).isEmpty();
+    }
+
+    private AppointmentRequestDto quickCustomerRequest() {
+        var request = adminRequest(null);
+        request.setCustomer(CustomerRequestDto.builder().name("Cliente rápido")
+                .phoneNumber("1112345678").email("quick@example.test").build());
+        return request;
+    }
+
+    private MockMvc http() {
+        return MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(json)).build();
     }
 
     @ParameterizedTest
@@ -644,10 +748,10 @@ class AppointmentConcurrencyPostgresIT {
         assertThat(saved.getStaffMemberId()).isEqualTo(expected.getStaffMemberId());
         assertThat(saved.getCustomerId()).isEqualTo(expected.getCustomerId());
         assertThat(saved.getServiceOfferingId()).isEqualTo(expected.getServiceOfferingId());
-        assertThat(saved.getStartsAt()).isEqualTo(expected.getStartsAt());
-        assertThat(saved.getEndsAt()).isEqualTo(expected.getEndsAt());
-        assertThat(saved.getDurationMinutes()).isEqualTo(expected.getDurationMinutes());
-        assertThat(saved.getPriceCents()).isEqualTo(expected.getPriceCents());
+        assertThat(saved.getStartsAt()).isEqualTo(expected.getStartsAt().toLocalDateTime());
+        assertThat(saved.getEndsAt()).isEqualTo(expected.getStartsAt().toLocalDateTime().plusMinutes(DURATION_MINUTES));
+        assertThat(saved.getDurationMinutes()).isEqualTo(DURATION_MINUTES);
+        assertThat(saved.getPriceCents()).isEqualTo(PRICE_CENTS);
         assertThat(saved.getStatus()).isEqualTo(expected.getStatus());
         assertThat(saved.getSource()).isEqualTo(AppointmentSource.ADMIN);
     }
