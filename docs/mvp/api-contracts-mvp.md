@@ -1083,15 +1083,15 @@ Request con cliente rapido:
 }
 ```
 
-Response `201 Created`: appointment.
+Response `201 Created`: DTO de escritura de turno con los valores persistidos. Los campos de la respuesta conservan camelCase y los horarios se expresan en la hora local del negocio. GET detalle devuelve el DTO de lectura con offset.
 
 Reglas:
 
 - Enviar `customer_id` o `customer`, no ambos.
 - `status` inicial permitido desde admin: `PENDING` o `CONFIRMED`.
-- Backend calcula `ends_at`, `duration_minutes` y `price_cents`.
+- Backend calcula `ends_at`, `duration_minutes`, `price_cents` y `source=ADMIN`. Si el cliente envía esos campos, se rechaza el request con `400`.
 - Backend valida que el staff ofrezca el servicio.
-- Backend valida disponibilidad y solapamiento.
+- Backend revalida el slot futuro dentro de la transacción, con bloqueo del profesional y el mismo cálculo de disponibilidad administrativa. `starts_at` requiere offset. Si el cliente es rápido, se crea en la misma transacción que el turno.
 
 Errores:
 

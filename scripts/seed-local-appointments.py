@@ -90,6 +90,17 @@ def load_appointments(api, days):
     return [row for day in days for row in api.pages("/appointments", date=day.isoformat())]
 
 
+def appointment_payload(row):
+    return {
+        "customer_id": row["customerId"],
+        "staff_member_id": row["staffMemberId"],
+        "service_offering_id": row["serviceOfferingId"],
+        "starts_at": row["startsAt"],
+        "status": row["status"],
+        "internal_notes": row["internalNotes"],
+    }
+
+
 def candidate_slots(api, days, staff, zone, cutoff):
     candidates = {day: [] for day in days}
     for member in staff:
@@ -137,8 +148,8 @@ def plan(candidates, customers, existing, count, marker, zone):
                     continue
                 chosen = {"customerId": customer["id"], "staffMemberId": staff_id,
                           "serviceOfferingId": service["id"],
-                          "startsAt": start.astimezone(zone).replace(tzinfo=None).isoformat(),
-                          "endsAt": end.astimezone(zone).replace(tzinfo=None).isoformat(),
+                          "startsAt": start.astimezone(zone).isoformat(),
+                          "endsAt": end.astimezone(zone).isoformat(),
                           "durationMinutes": service["duration_minutes"], "priceCents": service["price_cents"],
                           "status": "PENDING" if (len(fixtures) + len(planned)) % 2 == 0 else "CONFIRMED",
                           "source": "ADMIN", "internalNotes": marker}
@@ -231,7 +242,7 @@ def seed(api, business_id, count=106, days_count=3, apply=False, now=None, calen
             if any((a["staff_member_id"] == row["staffMemberId"] or a["customer_id"] == row["customerId"])
                    and overlaps(start, end, a, zone) for a in fresh):
                 raise SeedError("Apareció un cruce; volver a simular.")
-            saved = api.request("/appointments", body=row)
+            saved = api.request("/appointments", body=appointment_payload(row))
             created_ids.add(saved["id"])
             created += 1
     except SeedError as error:

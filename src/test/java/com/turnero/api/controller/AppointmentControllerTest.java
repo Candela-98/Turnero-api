@@ -58,25 +58,9 @@ public class AppointmentControllerTest {
                 .customerId(id)
                 .serviceOfferingId(2L)
                 .staffMemberId(3L)
-                .startsAt(LocalDateTime.now().plusDays(1))
-                .durationMinutes(30)
+                .startsAt(java.time.OffsetDateTime.now().plusDays(1))
                 .status(AppointmentStatus.CONFIRMED)
                 .customerNotes("Notes")
-                .build();
-    }
-
-    private Appointment getAppointmentEntity(Long id) {
-        return  Appointment.builder()
-                .id(id)
-                .customerId(id)
-                .serviceOfferingId(2L)
-                .staffMemberId(3L)
-                .startsAt(LocalDateTime.now().plusDays(1))
-                .durationMinutes(30)
-                .status(AppointmentStatus.CONFIRMED)
-                .customerNotes("Notes")
-                .createdAt(LocalDateTime.now())
-                .updatedAt(LocalDateTime.now())
                 .build();
     }
 
@@ -150,7 +134,7 @@ public class AppointmentControllerTest {
                 .andExpect(jsonPath("$.error").value("Bad Request"))
                 .andExpect(jsonPath("$.message").value("Validation error"))
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
-                .andExpect(jsonPath("$.details[0].field").value("customerId"))
+                .andExpect(jsonPath("$.details[0].field").value("customerSelectionValid"))
                 .andExpect(jsonPath("$.details[0].message").exists())
                 .andExpect(jsonPath("$.path").value(BASE_URL))
                 .andExpect(jsonPath("$.timestamp").exists());
@@ -164,10 +148,6 @@ public class AppointmentControllerTest {
         // Given
         Long id = 1L;
         AppointmentRequestDto dto = getAppointmentDto(id);
-        Appointment entity = getAppointmentEntity(id);
-
-        given(appointmentMapper.toEntity(any(AppointmentRequestDto.class)))
-                .willReturn(entity);
         willThrow(new ResourceNotFoundException("Customer not found."))
                 .given(appointmentService)
                 .saveAppointment(any(AppointmentRequestDto.class));

@@ -67,10 +67,10 @@ class FakeApi:
             if self.fail_after is not None and self.posts == self.fail_after:
                 raise seed.SeedError("Simulated HTTP 409")
             self.posts += 1
-            self.rows.append({"id": self.posts, "customer_id": body["customerId"],
-                              "staff_member_id": body["staffMemberId"], "service_offering_id": body["serviceOfferingId"],
-                              "starts_at": body["startsAt"], "ends_at": body["endsAt"],
-                              "status": body["status"], "internal_notes": body["internalNotes"]})
+            start = datetime.fromisoformat(body["starts_at"])
+            service = next(item for item in self.services if item["id"] == body["service_offering_id"])
+            self.rows.append({**body, "id": self.posts,
+                              "ends_at": (start + timedelta(minutes=service["duration_minutes"])).isoformat()})
             return {"id": self.posts}
         raise AssertionError(path)
 
@@ -199,18 +199,19 @@ class SeedTests(unittest.TestCase):
         with self.assertRaisesRegex(seed.SeedError, "incompleto"):
             api.pages("/customers")
 
-    def test_http_write_uses_cookie_and_actual_camel_case_contract(self):
+    def test_http_write_uses_cookie_and_canonical_contract(self):
         api = seed.Api("http://localhost:8080", cookie="turnero_session=secret")
         api.opener.open = Mock(return_value=io.BytesIO(b'{"id":42}'))
         body = self.run_seed(FakeApi(), count=1)[0]
-        self.assertEqual(api.request("/appointments", body=body), {"id": 42})
+        self.assertEqual(api.request("/appointments", body=seed.appointment_payload(body)), {"id": 42})
         request = api.opener.open.call_args.args[0]
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.get_header("Cookie"), "turnero_session=secret")
         payload = seed.json.loads(request.data)
-        self.assertEqual(payload["durationMinutes"], 30)
-        self.assertEqual(payload["source"], "ADMIN")
-        self.assertNotIn("duration_minutes", payload)
+        self.assertEqual(payload["starts_at"], body["startsAt"])
+        self.assertIsNotNone(datetime.fromisoformat(payload["starts_at"]).utcoffset())
+        self.assertEqual(set(payload), {"customer_id", "service_offering_id", "staff_member_id",
+                                        "starts_at", "status", "internal_notes"})
 
     def test_http_auth_error_never_echoes_cookie_or_server_body(self):
         api = seed.Api("http://localhost:8080", cookie="turnero_session=secret")

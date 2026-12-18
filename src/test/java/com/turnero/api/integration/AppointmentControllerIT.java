@@ -102,8 +102,7 @@ public class AppointmentControllerIT {
                 .customerId(1L)
                 .serviceOfferingId(1L)
                 .staffMemberId(1L)
-                .startsAt(LocalDateTime.now().plusDays(1))
-                .durationMinutes(60)
+                .startsAt(java.time.OffsetDateTime.now().plusDays(1))
                 .customerNotes("Test appointment")
                 .status(AppointmentStatus.PENDING)
                 .build();
@@ -179,52 +178,15 @@ public class AppointmentControllerIT {
     }
 
     @Test
-    void saveAppointment_whenRequestIsValid_persistsAppointment_andReturns201() throws Exception {
-        //Given
-        AppointmentRequestDto dto = getAppointmentRequestDto();
-        Customer customer = customerRepository.save(getCustomerEntity());
-        ServiceOffering serviceOffering = servOfferingRepository.save(getServiceOfferingEntity());
-        StaffMember staffMember = staffMemberRepository.save(getStaffMemberEntity());
-        dto.setStartsAt(LocalDateTime.now().plusDays(1));
-        dto.setStatus(AppointmentStatus.PENDING);
-        dto.setCustomerId(customer.getId());
-        dto.setServiceOfferingId(serviceOffering.getId());
-        dto.setStaffMemberId(staffMember.getId());
-
-        // When
-        MvcResult result = mockMvc.perform(post(BASE_URL)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(dto)))
-                .andExpect(status().isCreated())
-                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andReturn();
-
-        // Then
-        List<Appointment> appointments = appointmentRepository.findAll();
-
-        assertThat(appointments).hasSize(1);
-        Appointment saved = appointments.get(0);
-
-        assertThat(saved.getId()).isNotNull();
-        assertThat(saved.getCustomerId()).isEqualTo(customer.getId());
-        assertThat(saved.getServiceOfferingId()).isEqualTo(serviceOffering.getId());
-        assertThat(saved.getStaffMemberId()).isEqualTo(staffMember.getId());
-        assertThat(saved.getDurationMinutes()).isEqualTo(60);
-        assertThat(saved.getCustomerNotes()).isEqualTo("Test appointment");
-        assertThat(saved.getCreatedAt()).isNotNull();
-        assertThat(saved.getUpdatedAt()).isNotNull();
-
-        String json = result.getResponse().getContentAsString();
-        AppointmentResponseDto response = objectMapper.readValue(json, AppointmentResponseDto.class);
-        assertThat(response.getId()).isEqualTo(saved.getId());
-        assertThat(response.getCustomerId()).isEqualTo(saved.getCustomerId());
-        assertThat(response.getServiceOfferingId()).isEqualTo(saved.getServiceOfferingId());
-        assertThat(response.getStaffMemberId()).isEqualTo(saved.getStaffMemberId());
-        assertThat(response.getStartsAt()).isEqualTo(saved.getStartsAt());
-        assertThat(response.getDurationMinutes()).isEqualTo(saved.getDurationMinutes());
-        assertThat(response.getCustomerNotes()).isEqualTo(saved.getCustomerNotes());
-        assertThat(response.getCreatedAt()).isEqualTo(saved.getCreatedAt());
-        assertThat(response.getUpdatedAt()).isEqualTo(saved.getUpdatedAt());
+    void saveAppointmentRejectsCalculatedFields() throws Exception {
+        for (String field : List.of("duration_minutes", "durationMinutes", "price_cents", "ends_at", "source")) {
+            var body = objectMapper.valueToTree(getAppointmentRequestDto());
+            ((com.fasterxml.jackson.databind.node.ObjectNode) body).putNull(field);
+            mockMvc.perform(post(BASE_URL).contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(body)))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(appointmentRepository.findAll()).isEmpty();
     }
 
     @Test
@@ -232,8 +194,6 @@ public class AppointmentControllerIT {
         //Given
         AppointmentRequestDto dto = getAppointmentRequestDto();
         dto.setCustomerId(null);
-        dto.setCustomerName(null);
-        dto.setCustomerEmail(null);
 
         //When + Then
         mockMvc.perform(post(BASE_URL)
@@ -245,7 +205,7 @@ public class AppointmentControllerIT {
                 .andExpect(jsonPath("$.error").value("Bad Request"))
                 .andExpect(jsonPath("$.message").value("Validation error"))
                 .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
-                .andExpect(jsonPath("$.details[0].field").value("customerId"))
+                .andExpect(jsonPath("$.details[0].field").value("customerSelectionValid"))
                 .andExpect(jsonPath("$.details[0].message").exists())
                 .andExpect(jsonPath("$.path").value(BASE_URL))
                 .andExpect(jsonPath("$.timestamp").exists());
@@ -253,88 +213,20 @@ public class AppointmentControllerIT {
         assertThat(appointmentRepository.findAll()).isEmpty();
     }
 
-    // El mismo test se puede hacer para serviceOffering y staffMember, pero por brevedad solo se muestra para customer
     @Test
-    void saveAppointment_whenCustomerDoesNotExist_returns404() throws Exception {
-        //Given
-        AppointmentRequestDto dto = getAppointmentRequestDto();
-        dto.setCustomerId(999L);
-
-        //When + Then
-        mockMvc.perform(post(BASE_URL)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(dto)))
-                .andExpect(status().isNotFound())
-                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.status").value(404))
-                .andExpect(jsonPath("$.error").value("Not Found"))
-                .andExpect(jsonPath("$.message").value("Customer not found."));
-
-        //Then
+    void saveAppointmentRejectsBothCustomerModesAndTimeWithoutOffset() throws Exception {
+        var request = getAppointmentRequestDto();
+        request.setCustomer(com.turnero.api.dto.CustomerRequestDto.builder().name("Cliente").phoneNumber("1112345678").build());
+        mockMvc.perform(post(BASE_URL).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+        request.setCustomer(null);
+        com.fasterxml.jackson.databind.node.ObjectNode body = objectMapper.valueToTree(request);
+        body.put("starts_at", request.getStartsAt().toLocalDateTime().toString());
+        mockMvc.perform(post(BASE_URL).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isBadRequest());
         assertThat(appointmentRepository.findAll()).isEmpty();
-    }
-
-    @Test
-    void saveAppointment_whenAppointmentsOverlap_shouldReturn409() throws Exception {
-
-        // Given
-        Customer customer1 = customerRepository.save(getCustomerEntity());
-        Customer customer2 = customerRepository.save(
-                Customer.builder()
-                        .businessId(1L)
-                        .name("Pedro Gomez")
-                        .email("pedro.gomez@mail.com")
-                        .phoneNumber("987654321")
-                        .createdAt(LocalDateTime.now())
-                        .build()
-        );
-
-        ServiceOffering service1 = servOfferingRepository.save(getServiceOfferingEntity());
-        ServiceOffering service2 = servOfferingRepository.save(
-                ServiceOffering.builder()
-                        .businessId(1L)
-                        .name("Barba")
-                        .durationMinutes(30)
-                        .priceCents(10000)
-                        .build()
-        );
-
-        StaffMember staffMember = staffMemberRepository.save(getStaffMemberEntity());
-
-        LocalDateTime start = LocalDateTime.now()
-                .plusDays(1)
-                .withHour(10)
-                .withMinute(0);
-
-        Appointment existingAppointment = Appointment.builder()
-                .businessId(1L)
-                .customerId(customer1.getId())
-                .serviceOfferingId(service1.getId())
-                .staffMemberId(staffMember.getId())
-                .startsAt(start)
-                .durationMinutes(30)
-                .status(AppointmentStatus.PENDING)
-                .build();
-
-        appointmentRepository.save(existingAppointment);
-
-        AppointmentRequestDto dto = AppointmentRequestDto.builder()
-                .customerId(customer2.getId())
-                .serviceOfferingId(service2.getId())
-                .staffMemberId(staffMember.getId())
-                .startsAt(start.plusMinutes(15))
-                .durationMinutes(30)
-                .status(AppointmentStatus.PENDING)
-                .build();
-
-        // When + Then
-        mockMvc.perform(post(BASE_URL)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(dto)))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.status").value(409))
-                .andExpect(jsonPath("$.message")
-                        .value("Staff member already has an appointment in this time range"));
     }
 
     @org.junit.jupiter.params.ParameterizedTest

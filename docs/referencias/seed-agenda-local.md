@@ -59,7 +59,7 @@ No existe una transacción masiva en la API. Si falla el POST 41, se informa cu�
 make test-local-appointments
 ```
 
-18 pruebas automáticas del planificador, paginación y cliente HTTP: 106 turnos en tres días sin cruces, zona del negocio, catálogo faltante/inactivo, aislamiento de negocio, día anterior, bloqueos de cualquier estado, capacidad insuficiente sin POST, escritura camelCase/cookie, errores sin secretos, revalidación, reejecución y recuperación parcial. Usan una API simulada y no modifican PostgreSQL ni reemplazan una prueba autenticada contra tu entorno.
+18 pruebas automáticas del planificador, paginación y cliente HTTP: 106 turnos en tres días sin cruces, zona del negocio, catálogo faltante/inactivo, aislamiento de negocio, día anterior, bloqueos de cualquier estado, capacidad insuficiente sin POST, escritura con el contrato de TURN-105 y cookie, errores sin secretos, revalidación, reejecución y recuperación parcial. Usan una API simulada y no modifican PostgreSQL ni reemplazan una prueba autenticada contra tu entorno.
 
 Después de aplicar, abrir `/agenda`, Hoy y los dos días siguientes, comprobar cantidades del resumen, profesional/cliente/servicio y horarios. El script requiere el contrato enriquecido de TURN-90 en ambas lecturas; actualizar/reiniciar el backend si devuelve una colección antigua.
 

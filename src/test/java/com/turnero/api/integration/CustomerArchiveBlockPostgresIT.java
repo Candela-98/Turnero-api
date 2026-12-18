@@ -251,8 +251,9 @@ class CustomerArchiveBlockPostgresIT {
         bookingFixture();
         var c = customer("Ana", "a@example.com", "123", CustomerStatus.ACTIVE); block(c);
         mvc.perform(post("/api/v1/appointments").cookie(owner).contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(java.util.Map.of("customerId", c.getId(), "serviceOfferingId", serviceId,
-                        "staffMemberId", staffId, "startsAt", start.toString(), "durationMinutes", 30, "endsAt", start.plusMinutes(30).toString(), "source", "ADMIN", "status", "CONFIRMED"))))
+                .content(json.writeValueAsString(java.util.Map.of("customer_id", c.getId(), "service_offering_id", serviceId,
+                        "staff_member_id", staffId, "starts_at", start.atZone(java.time.ZoneId.of("America/Argentina/Buenos_Aires")).toOffsetDateTime().toString(),
+                        "status", "CONFIRMED"))))
                 .andExpect(status().isCreated());
         mvc.perform(delete("/api/v1/customers/{id}", c.getId()).cookie(owner)).andExpect(status().isNoContent());
         assertThat(appointments.findAllByBusinessId(businessId)).hasSize(1);
