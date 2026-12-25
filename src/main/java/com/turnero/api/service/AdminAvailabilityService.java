@@ -38,7 +38,7 @@ public class AdminAvailabilityService {
                 .orElseThrow(() -> new ResourceNotFoundException("Business not found.")).getTimezone());
         LocalDate first = date == null ? from : date;
         LocalDate last = date == null ? to : date;
-        var availableSlots = availability.getAvailableSlotsForBusiness(
+        var availableSlots = availability.getAdminSlots(
                 businessId, first, last, serviceId, staffId, excludeAppointmentId);
 
         var slotsByDate = new LinkedHashMap<LocalDate, List<Slot>>();

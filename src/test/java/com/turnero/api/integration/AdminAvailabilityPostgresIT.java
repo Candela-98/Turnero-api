@@ -101,7 +101,7 @@ class AdminAvailabilityPostgresIT {
                         .param("staff_member_id", Long.toString(staff))
                         .param("exclude_appointment_id", Long.toString(appointment)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.slots.length()").value(2))
+                .andExpect(jsonPath("$.slots.length()").value(3))
                 .andExpect(jsonPath("$.slots[0].starts_at").value("2026-08-03T09:00:00-03:00"));
     }
 

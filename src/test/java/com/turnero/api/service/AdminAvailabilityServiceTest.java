@@ -29,7 +29,7 @@ class AdminAvailabilityServiceTest {
                 Business.builder().timezone("America/New_York").build()));
 
         var spring = LocalDate.of(2026, 3, 8);
-        when(availability.getAvailableSlotsForBusiness(42L, spring, spring, 20L, 1L, null))
+        when(availability.getAdminSlots(42L, spring, spring, 20L, 1L, null))
                 .thenReturn(List.of(slot(spring, 1, 30), slot(spring, 2, 0), slot(spring, 3, 0)));
         var springSlots = ((Daily) service.find(spring, null, null, 20L, 1L, null)).slots();
         assertThat(springSlots).singleElement().satisfies(slot -> {
@@ -38,7 +38,7 @@ class AdminAvailabilityServiceTest {
         });
 
         var fall = LocalDate.of(2026, 11, 1);
-        when(availability.getAvailableSlotsForBusiness(42L, fall, fall, 20L, 1L, null))
+        when(availability.getAdminSlots(42L, fall, fall, 20L, 1L, null))
                 .thenReturn(List.of(slot(fall, 1, 0), slot(fall, 1, 30), slot(fall, 2, 0)));
         var fallSlots = ((Daily) service.find(fall, null, null, 20L, 1L, null)).slots();
         assertThat(fallSlots).extracting(slot -> slot.startsAt()).containsExactly(

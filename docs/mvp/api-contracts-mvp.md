@@ -1253,7 +1253,8 @@ Response por rango `200 OK`:
 
 Reglas:
 
-- Usa `business_hours`, `staff_working_hours`, `availability_exceptions`, turnos `PENDING` y `CONFIRMED`, duración del servicio e intervalo configurado.
+- El servicio debe caber completo en el horario efectivo de `business_hours`, `staff_working_hours` y `availability_exceptions`. Los turnos `PENDING` y `CONFIRMED` bloquean los horarios que se superponen.
+- La consulta administrativa diaria o por rango ofrece inicios cada 15 minutos desde la apertura efectiva del profesional. El alta revalida ese mismo intervalo. Con dos turnos de 09:00 a 09:15 y de 09:30 a 09:45, el inicio de las 09:15 admite un servicio de 15 minutos y excluye uno de 30.
 - `timezone` es la zona IANA del negocio autenticado. Cada slot lleva el offset de sus extremos. Para una hora repetida se usa el primer offset. La disponibilidad omite slots con extremos inexistentes o cuya duración real cambiaría al resolver los offsets.
 - Una consulta válida sin disponibilidad responde `200` con `slots: []`. El rango incluye cada fecha solicitada en orden, también los días vacíos. Servicio y profesional se resuelven dentro del negocio.
 - `exclude_appointment_id` se usa al editar para no bloquearse contra el mismo appointment.
@@ -1369,7 +1370,7 @@ Response `200 OK`:
 Reglas:
 
 - Respeta `booking_window_days` y `min_notice_hours`.
-- Respeta `slot_interval_minutes`.
+- La consulta y el alta públicas respetan `slot_interval_minutes` desde la apertura efectiva, tanto para un profesional específico como para `any`. El servidor elige la regla según el endpoint. Si un turno administrativo ocupa ese horario, el profesional deja de estar disponible para esa reserva. Con `any` todavía puede reservarse con otro profesional disponible.
 - Excluye slots ocupados por appointments `PENDING` o `CONFIRMED`.
 - Si `staff_member_id` es numerico, debe ofrecer el servicio.
 - Si `staff_member_id=any`, el backend devuelve slots donde exista al menos un staff asignable.

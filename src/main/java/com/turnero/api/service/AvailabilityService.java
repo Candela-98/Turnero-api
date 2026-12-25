@@ -7,15 +7,15 @@ import java.util.List;
 
 public interface AvailabilityService {
 
-    List<AvailabilitySlotResponseDto> getAvailableSlots(
+    List<AvailabilitySlotResponseDto> getPublicSlots(
+            Long businessId,
             LocalDate from,
             LocalDate to,
             Long serviceOfferingId,
-            Long staffMemberId,
-            Long excludeAppointmentId
+            Long staffMemberId
     );
 
-    List<AvailabilitySlotResponseDto> getAvailableSlotsForBusiness(
+    List<AvailabilitySlotResponseDto> getAdminSlots(
             Long businessId,
             LocalDate from,
             LocalDate to,

@@ -1,6 +1,5 @@
 package com.turnero.api.service;
 
-import com.turnero.api.context.CurrentBusinessContext;
 import com.turnero.api.dto.AvailabilitySlotResponseDto;
 import com.turnero.api.model.*;
 import com.turnero.api.model.enums.AppointmentStatus;
@@ -11,6 +10,8 @@ import com.turnero.api.repository.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -49,21 +50,18 @@ public class AvailabilityServiceImplTest {
     private StaffMemberRepository staffMemberRepository;
 
     @Mock
-    private CurrentBusinessContext currentBusinessContext;
-
-    @Mock
     private BookingSettingsRepository bookingSettingsRepository;
 
     private AvailabilityServiceImpl availabilityService;
 
     @BeforeEach
     void setUp() {
-        availabilityService = new AvailabilityServiceImpl(currentBusinessContext, businessHoursRepository, staffWorkingHoursRepository,
+        availabilityService = new AvailabilityServiceImpl(businessHoursRepository, staffWorkingHoursRepository,
                 availabilityExceptionRepository, bookingSettingsRepository, appointmentRepository, servOfferingRepository, staffMemberRepository);
     }
 
     @Test
-    void getAvailableSlots_whenScheduleIsAvailable_shouldReturnSlots(){
+    void getPublicSlots_whenScheduleIsAvailable_shouldReturnSlots(){
         Long businessId = 1L;
         Long serviceOfferingId = 1L;
         Long staffMemberId = 1L;
@@ -99,7 +97,6 @@ public class AvailabilityServiceImplTest {
                 .isAvailable(true)
                 .build();
 
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
         when(servOfferingRepository.findByIdAndBusinessId(serviceOfferingId, businessId)).thenReturn(Optional.of(serviceOffering));
         when(staffMemberRepository.existsByIdAndBusinessId(staffMemberId, businessId)).thenReturn(true);
         when(bookingSettingsRepository.findByBusinessId(businessId)).thenReturn(Optional.of(bookingSettings));
@@ -116,8 +113,8 @@ public class AvailabilityServiceImplTest {
                 rangeStart,
                 rangeEnd
         )).thenReturn(List.of());
-        List<AvailabilitySlotResponseDto> result = availabilityService.getAvailableSlots(date, date, serviceOfferingId,
-                        staffMemberId, null);
+        List<AvailabilitySlotResponseDto> result = availabilityService.getPublicSlots(businessId, date, date,
+                serviceOfferingId, staffMemberId);
 
         assertEquals(LocalDateTime.of(2024, 6, 10, 9, 0), result.get(0).getStartsAt());
         assertEquals(LocalDateTime.of(2024, 6, 10, 9, 30), result.get(0).getEndsAt());
@@ -126,7 +123,6 @@ public class AvailabilityServiceImplTest {
         assertEquals(LocalDateTime.of(2024, 6, 10, 10, 0), result.get(1).getEndsAt());
         assertTrue(result.get(1).isAvailable());
 
-        verify(currentBusinessContext).getCurrentBusinessId();
         verify(servOfferingRepository).findByIdAndBusinessId(serviceOfferingId, businessId);
         verify(staffMemberRepository).existsByIdAndBusinessId(staffMemberId, businessId);
         verify(bookingSettingsRepository).findByBusinessId(businessId);
@@ -147,7 +143,7 @@ public class AvailabilityServiceImplTest {
     }
 
     @Test
-    void getAvailableSlots_whenBusinessIsClosed_shouldReturnEmptyList(){
+    void getPublicSlots_whenBusinessIsClosed_shouldReturnEmptyList(){
         Long businessId = 1L;
         Long serviceOfferingId = 1L;
         Long staffMemberId = 1L;
@@ -183,7 +179,6 @@ public class AvailabilityServiceImplTest {
                 .isAvailable(true)
                 .build();
 
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
         when(servOfferingRepository.findByIdAndBusinessId(serviceOfferingId, businessId)).thenReturn(Optional.of(serviceOffering));
         when(staffMemberRepository.existsByIdAndBusinessId(staffMemberId, businessId)).thenReturn(true);
         when(bookingSettingsRepository.findByBusinessId(businessId)).thenReturn(Optional.of(bookingSettings));
@@ -200,14 +195,13 @@ public class AvailabilityServiceImplTest {
                 rangeEnd
         )).thenReturn(List.of());
         when(availabilityExceptionRepository.findRelevantExceptions(businessId, staffMemberId, date, date)).thenReturn(List.of());
-        List<AvailabilitySlotResponseDto> result = availabilityService.getAvailableSlots(date, date, serviceOfferingId,
-                staffMemberId, null);
+        List<AvailabilitySlotResponseDto> result = availabilityService.getPublicSlots(businessId, date, date,
+                serviceOfferingId, staffMemberId);
 
 
         assertNotNull(result);
         assertTrue(result.isEmpty());
 
-        verify(currentBusinessContext).getCurrentBusinessId();
         verify(servOfferingRepository).findByIdAndBusinessId(serviceOfferingId, businessId);
         verify(staffMemberRepository).existsByIdAndBusinessId(staffMemberId, businessId);
         verify(bookingSettingsRepository).findByBusinessId(businessId);
@@ -227,7 +221,7 @@ public class AvailabilityServiceImplTest {
     }
 
     @Test
-    void getAvailableSlots_whenStaffMemberIsUnavailable_shouldReturnEmptyList(){
+    void getPublicSlots_whenStaffMemberIsUnavailable_shouldReturnEmptyList(){
         Long businessId = 1L;
         Long serviceOfferingId = 1L;
         Long staffMemberId = 1L;
@@ -263,7 +257,6 @@ public class AvailabilityServiceImplTest {
                 .isAvailable(false)
                 .build();
 
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
         when(servOfferingRepository.findByIdAndBusinessId(serviceOfferingId, businessId)).thenReturn(Optional.of(serviceOffering));
         when(staffMemberRepository.existsByIdAndBusinessId(staffMemberId, businessId)).thenReturn(true);
         when(bookingSettingsRepository.findByBusinessId(businessId)).thenReturn(Optional.of(bookingSettings));
@@ -281,13 +274,12 @@ public class AvailabilityServiceImplTest {
                 rangeEnd
         )).thenReturn(List.of());
 
-        List<AvailabilitySlotResponseDto> result = availabilityService.getAvailableSlots(date, date, serviceOfferingId,
-                staffMemberId, null);
+        List<AvailabilitySlotResponseDto> result = availabilityService.getPublicSlots(businessId, date, date,
+                serviceOfferingId, staffMemberId);
 
         assertNotNull(result);
         assertTrue(result.isEmpty());
 
-        verify(currentBusinessContext).getCurrentBusinessId();
         verify(servOfferingRepository).findByIdAndBusinessId(serviceOfferingId, businessId);
         verify(staffMemberRepository).existsByIdAndBusinessId(staffMemberId, businessId);
         verify(bookingSettingsRepository).findByBusinessId(businessId);
@@ -307,7 +299,7 @@ public class AvailabilityServiceImplTest {
     }
 
     @Test
-    void getAvailableSlots_whenPendingAppointmentOverlaps_shouldExcludeSlot(){
+    void getPublicSlots_whenPendingAppointmentOverlaps_shouldExcludeSlot(){
         Long businessId = 1L;
         Long serviceOfferingId = 1L;
         Long staffMemberId = 1L;
@@ -351,7 +343,6 @@ public class AvailabilityServiceImplTest {
                 .status(AppointmentStatus.PENDING)
                 .build();
 
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
         when(servOfferingRepository.findByIdAndBusinessId(serviceOfferingId, businessId)).thenReturn(Optional.of(serviceOffering));
         when(staffMemberRepository.existsByIdAndBusinessId(staffMemberId, businessId)).thenReturn(true);
         when(bookingSettingsRepository.findByBusinessId(businessId)).thenReturn(Optional.of(bookingSettings));
@@ -369,8 +360,8 @@ public class AvailabilityServiceImplTest {
                 rangeEnd
         )).thenReturn(List.of(appointment));
 
-        List<AvailabilitySlotResponseDto> result = availabilityService.getAvailableSlots(date, date, serviceOfferingId,
-                        staffMemberId, null);
+        List<AvailabilitySlotResponseDto> result = availabilityService.getPublicSlots(businessId, date, date,
+                serviceOfferingId, staffMemberId);
 
         assertNotNull(result);
         assertEquals(1, result.size());
@@ -378,7 +369,6 @@ public class AvailabilityServiceImplTest {
         assertEquals(LocalDateTime.of(date, LocalTime.of(10, 0)), result.get(0).getEndsAt());
         assertTrue(result.get(0).isAvailable());
 
-        verify(currentBusinessContext).getCurrentBusinessId();
         verify(servOfferingRepository).findByIdAndBusinessId(serviceOfferingId, businessId);
         verify(staffMemberRepository).existsByIdAndBusinessId(staffMemberId, businessId);
         verify(bookingSettingsRepository).findByBusinessId(businessId);
@@ -398,7 +388,7 @@ public class AvailabilityServiceImplTest {
     }
 
     @Test
-    void getAvailableSlots_whenConfirmedAppointmentOverlaps_shouldExcludeSlot(){
+    void getPublicSlots_whenConfirmedAppointmentOverlaps_shouldExcludeSlot(){
         Long businessId = 1L;
         Long serviceOfferingId = 1L;
         Long staffMemberId = 1L;
@@ -442,7 +432,6 @@ public class AvailabilityServiceImplTest {
                 .status(AppointmentStatus.CONFIRMED)
                 .build();
 
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
         when(servOfferingRepository.findByIdAndBusinessId(serviceOfferingId, businessId)).thenReturn(Optional.of(serviceOffering));
         when(staffMemberRepository.existsByIdAndBusinessId(staffMemberId, businessId)).thenReturn(true);
         when(bookingSettingsRepository.findByBusinessId(businessId)).thenReturn(Optional.of(bookingSettings));
@@ -460,8 +449,8 @@ public class AvailabilityServiceImplTest {
                 rangeEnd
         )).thenReturn(List.of(appointment));
 
-        List<AvailabilitySlotResponseDto> result = availabilityService.getAvailableSlots(date, date, serviceOfferingId,
-                staffMemberId, null);
+        List<AvailabilitySlotResponseDto> result = availabilityService.getPublicSlots(businessId, date, date,
+                serviceOfferingId, staffMemberId);
 
         assertNotNull(result);
         assertEquals(1, result.size());
@@ -469,7 +458,6 @@ public class AvailabilityServiceImplTest {
         assertEquals(LocalDateTime.of(date, LocalTime.of(10, 0)), result.get(0).getEndsAt());
         assertTrue(result.get(0).isAvailable());
 
-        verify(currentBusinessContext).getCurrentBusinessId();
         verify(servOfferingRepository).findByIdAndBusinessId(serviceOfferingId, businessId);
         verify(staffMemberRepository).existsByIdAndBusinessId(staffMemberId, businessId);
         verify(bookingSettingsRepository).findByBusinessId(businessId);
@@ -489,7 +477,7 @@ public class AvailabilityServiceImplTest {
     }
 
     @Test
-    void getAvailableSlots_whenCancelledAppointmentOverlaps_shouldNotExcludeSlot(){
+    void getPublicSlots_whenCancelledAppointmentOverlaps_shouldNotExcludeSlot(){
         Long businessId = 1L;
         Long serviceOfferingId = 1L;
         Long staffMemberId = 1L;
@@ -525,7 +513,6 @@ public class AvailabilityServiceImplTest {
                 .isAvailable(true)
                 .build();
 
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
         when(servOfferingRepository.findByIdAndBusinessId(serviceOfferingId, businessId)).thenReturn(Optional.of(serviceOffering));
         when(staffMemberRepository.existsByIdAndBusinessId(staffMemberId, businessId)).thenReturn(true);
         when(bookingSettingsRepository.findByBusinessId(businessId)).thenReturn(Optional.of(bookingSettings));
@@ -543,8 +530,8 @@ public class AvailabilityServiceImplTest {
                 rangeEnd
         )).thenReturn(List.of());
 
-        List<AvailabilitySlotResponseDto> result = availabilityService.getAvailableSlots(date, date, serviceOfferingId,
-                staffMemberId, null);
+        List<AvailabilitySlotResponseDto> result = availabilityService.getPublicSlots(businessId, date, date,
+                serviceOfferingId, staffMemberId);
 
         assertNotNull(result);
         assertEquals(2, result.size());
@@ -555,7 +542,6 @@ public class AvailabilityServiceImplTest {
         assertEquals(LocalDateTime.of(date, LocalTime.of(10, 0)), result.get(1).getEndsAt());
         assertTrue(result.get(1).isAvailable());
 
-        verify(currentBusinessContext).getCurrentBusinessId();
         verify(servOfferingRepository).findByIdAndBusinessId(serviceOfferingId, businessId);
         verify(staffMemberRepository).existsByIdAndBusinessId(staffMemberId, businessId);
         verify(bookingSettingsRepository).findByBusinessId(businessId);
@@ -575,8 +561,9 @@ public class AvailabilityServiceImplTest {
 
     }
 
-    @Test
-    void getAvailableSlots_whenBlockedExceptionOverlaps_shouldExcludeBlockedSlots(){
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void blockedExceptionExcludesOverlappingStartsInBothChannels(boolean admin) {
         Long businessId = 1L;
         Long serviceOfferingId = 1L;
         Long staffMemberId = 1L;
@@ -619,7 +606,6 @@ public class AvailabilityServiceImplTest {
                 .type(AvailabilityExceptionsType.BLOCKED)
                 .build();
 
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
         when(servOfferingRepository.findByIdAndBusinessId(serviceOfferingId, businessId)).thenReturn(Optional.of(serviceOffering));
         when(staffMemberRepository.existsByIdAndBusinessId(staffMemberId, businessId)).thenReturn(true);
         when(bookingSettingsRepository.findByBusinessId(businessId)).thenReturn(Optional.of(bookingSettings));
@@ -637,8 +623,9 @@ public class AvailabilityServiceImplTest {
         )).thenReturn(List.of());
         when(availabilityExceptionRepository.findRelevantExceptions(businessId, staffMemberId, date, date)).thenReturn(List.of(blockedException));
 
-        List<AvailabilitySlotResponseDto> result = availabilityService.getAvailableSlots(date, date, serviceOfferingId,
-                staffMemberId, null);
+        var result = admin
+                ? availabilityService.getAdminSlots(businessId, date, date, serviceOfferingId, staffMemberId, null)
+                : availabilityService.getPublicSlots(businessId, date, date, serviceOfferingId, staffMemberId);
 
         assertNotNull(result);
         assertEquals(1, result.size());
@@ -646,7 +633,6 @@ public class AvailabilityServiceImplTest {
         assertEquals(LocalDateTime.of(date, LocalTime.of(10, 0)), result.get(0).getEndsAt());
         assertTrue(result.get(0).isAvailable());
 
-        verify(currentBusinessContext).getCurrentBusinessId();
         verify(servOfferingRepository).findByIdAndBusinessId(serviceOfferingId, businessId);
         verify(staffMemberRepository).existsByIdAndBusinessId(staffMemberId, businessId);
         verify(bookingSettingsRepository).findByBusinessId(businessId);

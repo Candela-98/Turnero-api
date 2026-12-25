@@ -45,13 +45,15 @@ class FakeApi:
         if path == "/availability/slots":
             start = datetime.fromisoformat(params.get("from", params.get("date")))
             end = datetime.fromisoformat(params.get("to", params.get("date")))
+            duration = next(item["duration_minutes"] for item in self.services
+                            if item["id"] == params["service_offering_id"])
             days = []
             while start <= end:
                 slots = []
                 if start.date() not in self.closed:
-                    for i in range(18):
-                        begin = start.replace(hour=9, tzinfo=self.zone) + timedelta(minutes=30*i)
-                        finish = begin + timedelta(minutes=30)
+                    for minute in range(0, 9 * 60 - duration + 1, 15):
+                        begin = start.replace(hour=9, tzinfo=self.zone) + timedelta(minutes=minute)
+                        finish = begin + timedelta(minutes=duration)
                         if not any(a["staff_member_id"] == params["staff_member_id"] and
                                    seed.overlaps(seed.instant(begin.isoformat(), ZONE), seed.instant(finish.isoformat(), ZONE), a, ZONE)
                                    for a in self.rows if a["status"] in ("PENDING", "CONFIRMED")):
@@ -100,6 +102,20 @@ class SeedTests(unittest.TestCase):
         self.run_seed(api, count=6, apply=True)
         self.run_seed(api, count=6, apply=True)
         self.assertEqual(api.posts, 6)
+
+    def test_fills_quarter_hour_gap_once_using_admin_availability(self):
+        api = FakeApi()
+        api.staff = api.staff[:1]
+        api.services[0]["duration_minutes"] = 15
+        for minute in (0, 30):
+            api.rows.append({"id": 700 + minute, "staff_member_id": 1, "customer_id": 1,
+                             "starts_at": f"2029-10-23T09:{minute:02}:00",
+                             "ends_at": f"2029-10-23T09:{minute+15:02}:00", "status": "CONFIRMED"})
+        self.run_seed(api, count=1, apply=True)
+        self.run_seed(api, count=1, apply=True)
+        self.assertEqual(api.posts, 1)
+        self.assertEqual(api.rows[-1]["starts_at"], "2029-10-23T09:15:00-03:00")
+        self.assertEqual(api.rows[-1]["ends_at"], "2029-10-23T09:30:00-03:00")
 
     def test_partial_failure_is_resumable(self):
         api = FakeApi()

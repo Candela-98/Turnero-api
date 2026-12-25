@@ -33,7 +33,8 @@ public class AvailabilityController {
 
     @Operation(
             summary = "Consultar slots disponibles",
-            description = "Usar date para un día o from y to para un rango inclusivo de hasta 31 días en la zona del negocio."
+            description = "Inicios administrativos cada 15 minutos desde la apertura efectiva. "
+                    + "Usar date para un día o from y to para un rango inclusivo de hasta 31 días en la zona del negocio."
     )
     @ApiResponse(responseCode = "200", description = "Disponibilidad diaria o por rango",
             content = @Content(mediaType = "application/json", schema = @Schema(oneOf = {
