@@ -145,15 +145,15 @@ class StaffHoursPostgresIT {
         }
         var before = appointments.findAll().stream().filter(a -> a.getStaffMemberId().equals(staffId)).toList();
         members.replaceWorkingHours(staffId, week(true, 7, 21));
-        var initial = availability.getAvailableSlots(date, date, first, staffId, null);
+        var initial = availability.getAdminSlots(businessId, date, date, first, staffId, null);
         assertThat(initial).isNotEmpty().allSatisfy(slot -> { assertThat(slot.getStartsAt().toLocalTime()).isAfterOrEqualTo(java.time.LocalTime.of(9, 0)); assertThat(slot.getEndsAt().toLocalTime()).isBeforeOrEqualTo(java.time.LocalTime.of(18, 0)); });
         members.replaceWorkingHours(staffId, week(true, 12, 15));
-        assertThat(availability.getAvailableSlots(date, date, first, staffId, null)).isNotEmpty().allSatisfy(slot -> {
+        assertThat(availability.getAdminSlots(businessId, date, date, first, staffId, null)).isNotEmpty().allSatisfy(slot -> {
             assertThat(slot.getStartsAt().toLocalTime()).isAfterOrEqualTo(java.time.LocalTime.of(12, 0));
             assertThat(slot.getEndsAt().toLocalTime()).isBeforeOrEqualTo(java.time.LocalTime.of(15, 0));
         });
         members.replaceWorkingHours(staffId, week(false, 9, 17));
-        assertThat(availability.getAvailableSlots(date, date, first, staffId, null)).isEmpty();
+        assertThat(availability.getAdminSlots(businessId, date, date, first, staffId, null)).isEmpty();
         assertThat(appointments.findAll().stream().filter(a -> a.getStaffMemberId().equals(staffId)).toList()).usingRecursiveComparison().isEqualTo(before);
     }
 }

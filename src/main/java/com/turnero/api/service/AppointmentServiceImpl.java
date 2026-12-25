@@ -120,7 +120,7 @@ public class AppointmentServiceImpl implements AppointmentService {
         var zonedEnd = endsAt.atZone(zone);
         boolean representable = zonedEnd.toLocalDateTime().equals(endsAt)
                 && Duration.between(requestedStart, zonedEnd).equals(Duration.ofMinutes(service.getDurationMinutes()));
-        boolean available = representable && availability.getAvailableSlotsForBusiness(businessId, date, date, service.getId(), staff.getId(), null)
+        boolean available = representable && availability.getAdminSlots(businessId, date, date, service.getId(), staff.getId(), null)
                 .stream().anyMatch(slot -> slot.isAvailable() && startsAt.equals(slot.getStartsAt())
                         && endsAt.equals(slot.getEndsAt()));
         if (!available || !requestedStart.toInstant().isAfter(Instant.now())) {

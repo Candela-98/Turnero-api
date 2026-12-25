@@ -184,13 +184,15 @@ public class AvailabilityControllerIT {
 
         List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
 
-        assertThat(response).hasSize(2);
+        assertThat(response).hasSize(3);
         assertThat(response.get(0).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 0)));
         assertThat(response.get(0).endsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
         assertThat(response.get(0).available()).isTrue();
-        assertThat(response.get(1).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
-        assertThat(response.get(1).endsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(10, 0)));
-        assertThat(response.get(1).available()).isTrue();
+        assertThat(response.get(1).startsAt().toLocalDateTime()).isEqualTo(date.atTime(9, 15));
+        assertThat(response.get(1).endsAt().toLocalDateTime()).isEqualTo(date.atTime(9, 45));
+        assertThat(response.get(2).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
+        assertThat(response.get(2).endsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(10, 0)));
+        assertThat(response.get(2).available()).isTrue();
     }
 
     @Test
@@ -238,7 +240,7 @@ public class AvailabilityControllerIT {
                         .param("service_offering_id", serviceOffering.getId().toString())
                         .param("staff_member_id", staffMember.getId().toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.slots.length()").value(2));
+                .andExpect(jsonPath("$.slots.length()").value(3));
 
         mockMvc.perform(put("/api/v1/business-hours")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -274,6 +276,7 @@ public class AvailabilityControllerIT {
                     .andExpect(jsonPath("$.timezone").value(ZONE))
                     .andExpect(jsonPath("$.days.length()").value(days))
                     .andExpect(jsonPath("$.days[0].slots[0].starts_at").value("2026-08-03T09:00:00-03:00"))
+                    .andExpect(jsonPath("$.days[0].slots[1].starts_at").value("2026-08-03T09:15:00-03:00"))
                     .andExpect(jsonPath("$.days[" + (days - 1) + "].date").value(to.toString()));
         }
     }
@@ -435,7 +438,7 @@ public class AvailabilityControllerIT {
         // Then
         String json = result.getResponse().getContentAsString();
         List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
-        assertThat(response).hasSize(2);
+        assertThat(response).hasSize(3);
     }
 
     @Test
@@ -471,7 +474,7 @@ public class AvailabilityControllerIT {
         // Then
         String json = result.getResponse().getContentAsString();
         List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
-        assertThat(response).hasSize(2);
+        assertThat(response).hasSize(3);
     }
 
     @Test
@@ -507,7 +510,7 @@ public class AvailabilityControllerIT {
         // Then
         String json = result.getResponse().getContentAsString();
         List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
-        assertThat(response).hasSize(2);
+        assertThat(response).hasSize(3);
     }
 
     @Test
@@ -569,8 +572,8 @@ public class AvailabilityControllerIT {
 
         List<AdminAvailabilityResponse.Slot> response = dailySlots(json);
 
-        assertThat(response).hasSize(2);
+        assertThat(response).hasSize(3);
         assertThat(response.get(0).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 0)));
-        assertThat(response.get(1).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
+        assertThat(response.get(2).startsAt().toLocalDateTime()).isEqualTo(LocalDateTime.of(date, LocalTime.of(9, 30)));
     }
 }
