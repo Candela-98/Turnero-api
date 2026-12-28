@@ -152,7 +152,7 @@ class CustomerAuthPostgresIT {
     }
 
     @Test
-    void attachesUniqueGuestPreservingDataReservationsAndBlocks() throws Exception {
+    void incorrectHistoricalEmailCannotExposeOrClaimGuestData() throws Exception {
         var request = bookingFixture();
         var reservation = booking.createPublicAppointment(slug, request);
         Customer guest = customers.findAllByBusinessId(businessId).getFirst();
@@ -164,12 +164,23 @@ class CustomerAuthPostgresIT {
         customers.saveAndFlush(guest);
         LocalDateTime updatedAt = customers.findById(guest.getId()).orElseThrow().getUpdatedAt();
 
-        Cookie cookie = login(slug);
-        mvc.perform(get(path(slug, "me")).cookie(cookie)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.customer.id").value(guest.getId()))
-                .andExpect(jsonPath("$.customer.status").value("INACTIVE"))
-                .andExpect(jsonPath("$.customer.public_booking_blocked").value(true));
+        String body = mvc.perform(post(path(slug, "google")).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id_token\":\"token\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CUSTOMER_IDENTITY_CONFLICT"))
+                .andExpect(jsonPath("$.customer").doesNotExist())
+                .andExpect(header().doesNotExist("Set-Cookie"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain(guest.getName(), guest.getPhoneNumber(), email, guest.getEmail(),
+                "Private notes", "Private reason", "INACTIVE", "public_booking_blocked");
+        assertThat(countUsers()).isZero();
+        assertThat(customers.findAllByBusinessId(businessId)).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM user_sessions WHERE customer_id = ?",
+                Long.class, guest.getId())).isZero();
         Customer linked = customers.findById(guest.getId()).orElseThrow();
+        assertThat(linked.getUserId()).isNull();
+        assertThat(linked.getStatus()).isEqualTo(CustomerStatus.INACTIVE);
+        assertThat(linked.isPublicBookingBlocked()).isTrue();
         assertThat(linked.getName()).isEqualTo(guest.getName());
         assertThat(linked.getPhoneNumber()).isEqualTo(guest.getPhoneNumber());
         assertThat(linked.getEmail()).isEqualTo(guest.getEmail());
@@ -190,7 +201,7 @@ class CustomerAuthPostgresIT {
         mvc.perform(post(path(slug, "google")).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id_token\":\"token\"}"))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("CUSTOMER_IDENTITY_AMBIGUOUS"))
+                .andExpect(jsonPath("$.code").value("CUSTOMER_IDENTITY_CONFLICT"))
                 .andExpect(header().doesNotExist("Set-Cookie"));
         assertThat(countUsers()).isZero();
         assertThat(customers.findAllByBusinessId(businessId)).allMatch(c -> c.getUserId() == null);
@@ -264,10 +275,12 @@ class CustomerAuthPostgresIT {
     @ValueSource(booleans = {false, true})
     void loginAndGuestReservationUseOneProfileInEitherOrder(boolean loginFirst) throws Exception {
         var request = bookingFixture();
-        Callable<?> login = () -> auth.login(slug, "token", null, null);
+        Callable<?> login = loginFirst ? () -> auth.login(slug, "token", null, null) : this::expectLoginConflict;
         Callable<?> reserve = () -> booking.createPublicAppointment(slug, request);
         runContending(loginFirst ? login : reserve, loginFirst ? reserve : login);
         Customer linked = customer(businessId);
+        assertThat(linked.getUserId() != null).isEqualTo(loginFirst);
+        assertThat(countUsers()).isEqualTo(loginFirst ? 1 : 0);
         assertThat(customers.findAllByBusinessId(businessId)).hasSize(1);
         assertThat(jdbc.queryForObject("SELECT customer_id FROM appointments WHERE business_id = ?", Long.class, businessId))
                 .isEqualTo(linked.getId());
@@ -316,7 +329,7 @@ class CustomerAuthPostgresIT {
     }
 
     @Test
-    void adminCreationBeforeLoginIsRecoveredAsTheSameGuest() throws Exception {
+    void adminCreationBeforeLoginRequiresBusinessConfirmation() throws Exception {
         Cookie owner = ownerCookie();
         runContending(() -> {
             mvc.perform(post("/api/v1/customers").cookie(owner).contentType(MediaType.APPLICATION_JSON)
@@ -324,16 +337,18 @@ class CustomerAuthPostgresIT {
                                     "phone_number", "123456789"))))
                     .andExpect(status().isCreated());
             return null;
-        }, () -> auth.login(slug, "token", null, null));
+        }, this::expectLoginConflict);
         assertThat(customers.findAllByBusinessId(businessId)).hasSize(1);
         assertThat(customer(businessId).getName()).isEqualTo("Admin guest");
-        assertThat(customer(businessId).getUserId()).isNotNull();
+        assertThat(customer(businessId).getUserId()).isNull();
+        assertThat(countUsers()).isZero();
     }
 
     @Test
     void concurrentAdminUpdateKeepsTheIdentityLinkedByLogin() throws Exception {
         Cookie owner = ownerCookie();
-        Customer guest = guest(businessId, null);
+        login(slug);
+        Customer guest = customer(businessId);
         runContending(() -> auth.login(slug, "token", null, null), () -> {
             mvc.perform(patch("/api/v1/customers/{id}", guest.getId()).cookie(owner)
                             .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Edited by admin\"}"))
@@ -341,7 +356,7 @@ class CustomerAuthPostgresIT {
             return null;
         });
         Customer linked = customers.findById(guest.getId()).orElseThrow();
-        assertThat(linked.getUserId()).isNotNull();
+        assertThat(linked.getUserId()).isEqualTo(guest.getUserId());
         assertThat(linked.getName()).isEqualTo("Edited by admin");
     }
 
@@ -405,6 +420,12 @@ class CustomerAuthPostgresIT {
         mvc.perform(get(path(slug, "me")).cookie(original)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.customer.id").value(originalId));
         assertThat(auth.login(slug, "token", null, null).response().customer().id()).isEqualTo(originalId);
+    }
+
+    private Void expectLoginConflict() {
+        assertThatThrownBy(() -> auth.login(slug, "token", null, null))
+                .isInstanceOf(com.turnero.api.exception.CustomerIdentityConflictException.class);
+        return null;
     }
 
     private void runContending(Callable<?> first, Callable<?> second) throws Exception {

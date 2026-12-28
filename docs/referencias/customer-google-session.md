@@ -29,18 +29,17 @@ Primero busca la ficha por negocio y usuario global. Ese vínculo prevalece en a
 incluido un cambio de email en Google o en la ficha.
 
 Cuando falta el vínculo, busca todas las coincidencias del negocio con lower(trim(email)).
-Incluye fichas INACTIVE y public_booking_blocked. Una única ficha invitada se vincula conservando
-ID, nombre, contactos, notas, timestamps, estado, bloqueos y reservas. Varias coincidencias reciben
-409 CUSTOMER_IDENTITY_AMBIGUOUS. Una ficha vinculada a otra identidad recibe
-409 CUSTOMER_IDENTITY_CONFLICT. Ambos errores revierten la transacción y no emiten cookie.
+Incluye fichas INACTIVE y public_booking_blocked. Una o varias coincidencias, con o sin
+usuario asociado, devuelven el mismo 409 CUSTOMER_IDENTITY_CONFLICT sin datos de la ficha
+ni cookie nueva. No se crean identidad, ficha ni sesión y no se alteran contactos,
+bloqueos, estado, reservas ni vínculos. Se requiere confirmación del negocio.
 Sin coincidencias, crea la identidad global si hace falta y una ficha ACTIVE del negocio.
 GoogleIdentityDto actualmente contiene sub y email. Para una ficha nueva se usa el nombre de User
 si existe, o el email verificado truncado al máximo admitido por users.name.
 
-La vinculación automática por una coincidencia única de email verificado es una decisión de
-producto de TURN-120. Los contactos históricos pueden haber sido ingresados por terceros.
-Una coincidencia no acredita quién creó la ficha ni verifica la exactitud del email histórico.
-La decisión puede conceder acceso a una ficha cuyo contacto fue cargado incorrectamente.
+Un correo verificado por Google puede figurar por error en una ficha histórica.
+Ni ese correo ni el teléfono prueban la titularidad. TURN-120 no implementa un flujo
+de aprobación. Solo se recupera una ficha previa mediante el vínculo estable.
 La respuesta de auth expone datos de la ficha, estado y bloqueo público. Las notas internas y
 el motivo privado del bloqueo quedan fuera del DTO de sesión.
 
@@ -90,14 +89,14 @@ El alta de ficha, el vínculo y la sesión forman una transacción. Fallar poste
 
 Las altas administrativas que coincidan por email con una ficha vinculada del mismo negocio
 reciben 409 CUSTOMER_IDENTITY_CONFLICT. Esto evita crear una segunda ficha cuando un login
-se adelanta a un alta admin simultánea. Si el alta admin termina primero, el login vincula esa ficha.
+se adelanta a un alta admin simultánea. Si el alta admin termina primero, el login devuelve 409.
 Las altas con contactos compartidos entre fichas invitadas mantienen el comportamiento previo.
 
 Los cambios de email admin conservan la posibilidad de compartir contactos entre fichas.
 Se serializan con el login y conservan user_id. El email de contacto no transfiere el vínculo.
 Una identidad ya vinculada se recupera por user_id aunque el email se repita o cambie.
-Una identidad sin vínculo recibe el error de ambigüedad/conflicto correspondiente al resolver el contacto. Las coincidencias entre fichas invitadas preexistentes siguen
-siendo posibles y se resuelven mediante el error de ambigüedad durante el login.
+Los contactos compartidos entre fichas invitadas siguen permitidos. Sin vínculo estable,
+cualquier coincidencia de email en el negocio produce el mismo conflicto.
 La serialización por negocio reduce concurrencia entre escrituras de fichas de ese negocio.
 Las escrituras externas por SQL deben respetar este protocolo. Las claves únicas siguen protegiendo
 la identidad global y el vínculo de ficha por negocio.
@@ -134,8 +133,8 @@ de unicidad sobre emails históricos compartidos.
 La revisión retiró el rechazo general de cambios de email admin. Los cambios de contacto
 mantienen user_id y la recuperación estable. El alta admin que duplicaría por email una ficha
 ya vinculada conserva 409 para cubrir la carrera donde el login termina antes del alta.
-Cuando admin crea primero, el login vincula su ficha. Las fichas invitadas con contactos repetidos
-siguen admitidas y el primer login aplica sus errores de ambigüedad/conflicto.
+Cuando admin o la reserva invitada crean primero una ficha con el mismo correo,
+el login devuelve 409 y conserva la ficha sin vincular.
 
 También se restauró desde origin/develop la cadena UTF-8 del error de longitud del motivo de
 bloqueo, que había quedado dañada durante las ediciones de la etapa anterior.

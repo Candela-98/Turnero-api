@@ -14,7 +14,6 @@ import com.turnero.api.repository.BusinessRepository;
 import com.turnero.api.repository.CustomerRepository;
 import com.turnero.api.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,7 +31,6 @@ public class CustomerAuthService {
     private final CustomerRepository customers;
     private final CustomerWriteLock customerWriteLock;
     private final SessionService sessions;
-    private final JdbcTemplate jdbc;
 
     public record Login(String token, CustomerAuthResponseDto response) {}
 
@@ -51,25 +49,18 @@ public class CustomerAuthService {
                 : customers.findByBusinessIdAndUserId(business.getId(), user.getId()).orElse(null);
         if (customer == null) {
             String email = identity.email().trim().toLowerCase(Locale.ROOT);
-            var matches = customers.findEmailMatches(business.getId(), email);
-            if (matches.size() > 1) throw new CustomerIdentityAmbiguousException();
-            if (!matches.isEmpty() && matches.getFirst().getUserId() != null) {
+            if (!customers.findEmailMatches(business.getId(), email).isEmpty()) {
                 throw new CustomerIdentityConflictException();
             }
             if (user == null) {
                 // A concurrent login in another business may have inserted this global identity.
-                jdbc.update("""
-                        INSERT INTO users (name, email, auth_provider, auth_subject, role, created_at, updated_at)
-                        VALUES (?, ?, 'GOOGLE', ?, 'CUSTOMER', LOCALTIMESTAMP, LOCALTIMESTAMP)
-                        ON CONFLICT (auth_provider, auth_subject) DO NOTHING
-                        """, email.substring(0, Math.min(email.length(), 120)), email, identity.subject());
+                users.insertCustomerIfAbsent(email.substring(0, Math.min(email.length(), 120)), email, identity.subject());
                 user = users.findByAuthProviderAndAuthSubject(AuthProvider.GOOGLE, identity.subject()).orElseThrow();
             }
             LocalDateTime now = LocalDateTime.now();
-            customer = matches.isEmpty() ? Customer.builder()
+            customer = Customer.builder().userId(user.getId())
                     .businessId(business.getId()).name(user.getName()).email(identity.email().trim())
-                    .status(CustomerStatus.ACTIVE).createdAt(now).updatedAt(now).build() : matches.getFirst();
-            customer.setUserId(user.getId());
+                    .status(CustomerStatus.ACTIVE).createdAt(now).updatedAt(now).build();
             customers.saveAndFlush(customer);
         }
         String token = sessions.createCustomerSession(user.getId(), customer.getId(), ip, userAgent);
