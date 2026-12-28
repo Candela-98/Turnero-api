@@ -90,6 +90,17 @@ def load_appointments(api, days):
     return [row for day in days for row in api.pages("/appointments", date=day.isoformat())]
 
 
+def appointment_payload(row):
+    return {
+        "customer_id": row["customerId"],
+        "staff_member_id": row["staffMemberId"],
+        "service_offering_id": row["serviceOfferingId"],
+        "starts_at": row["startsAt"],
+        "status": row["status"],
+        "internal_notes": row["internalNotes"],
+    }
+
+
 def candidate_slots(api, days, staff, zone, cutoff):
     candidates = {day: [] for day in days}
     for member in staff:
@@ -97,19 +108,14 @@ def candidate_slots(api, days, staff, zone, cutoff):
         for service in services:
             if service["status"] != "ACTIVE" or service["duration_minutes"] <= 0 or service["price_cents"] < 0:
                 continue
-            slots = api.request("/availability/slots", {"from": days[0].isoformat(), "to": days[-1].isoformat(),
-                                "staff_member_id": member["id"], "service_offering_id": service["id"]})
-            for slot in slots:
-                start, end = instant(slot["startsAt"], zone), instant(slot["endsAt"], zone)
+            response = api.request("/availability/slots", {"from": days[0].isoformat(), "to": days[-1].isoformat(),
+                                   "staff_member_id": member["id"], "service_offering_id": service["id"]})
+            for slot in (slot for day in response["days"] for slot in day["slots"]):
+                start, end = instant(slot["starts_at"], zone), instant(slot["ends_at"], zone)
                 local = start.astimezone(zone)
-                # Avoid ambiguous/nonexistent wall clocks in this local-only fixture utility.
-                invalid_wall_time = False
-                for field, resolved in (("startsAt", start), ("endsAt", end)):
-                    naive = datetime.fromisoformat(slot[field])
-                    if naive.tzinfo is None and (resolved.astimezone(zone).replace(tzinfo=None) != naive or
-                            naive.replace(tzinfo=zone, fold=0).utcoffset() != naive.replace(tzinfo=zone, fold=1).utcoffset()):
-                        invalid_wall_time = True
-                if invalid_wall_time:
+                # The creation API takes wall times. Avoid slots with ambiguous endpoints.
+                walls = (local, end.astimezone(zone))
+                if any(wall.replace(fold=0).utcoffset() != wall.replace(fold=1).utcoffset() for wall in walls):
                     continue
                 if (slot["available"] and local.date() in candidates and start > cutoff and
                         end - start == timedelta(minutes=service["duration_minutes"])):
@@ -142,8 +148,8 @@ def plan(candidates, customers, existing, count, marker, zone):
                     continue
                 chosen = {"customerId": customer["id"], "staffMemberId": staff_id,
                           "serviceOfferingId": service["id"],
-                          "startsAt": start.astimezone(zone).replace(tzinfo=None).isoformat(),
-                          "endsAt": end.astimezone(zone).replace(tzinfo=None).isoformat(),
+                          "startsAt": start.astimezone(zone).isoformat(),
+                          "endsAt": end.astimezone(zone).isoformat(),
                           "durationMinutes": service["duration_minutes"], "priceCents": service["price_cents"],
                           "status": "PENDING" if (len(fixtures) + len(planned)) % 2 == 0 else "CONFIRMED",
                           "source": "ADMIN", "internalNotes": marker}
@@ -226,9 +232,9 @@ def seed(api, business_id, count=106, days_count=3, apply=False, now=None, calen
             if not any(s["id"] == row["serviceOfferingId"] and s["status"] == "ACTIVE" and
                        s["duration_minutes"] == row["durationMinutes"] and s["price_cents"] == row["priceCents"] for s in services):
                 raise SeedError("Cambió el servicio/asignación; volver a simular.")
-            slots = api.request("/availability/slots", {"date": row["startsAt"][:10],
+            response = api.request("/availability/slots", {"date": row["startsAt"][:10],
                                 "staff_member_id": row["staffMemberId"], "service_offering_id": row["serviceOfferingId"]})
-            if not any(s["available"] and instant(s["startsAt"], zone) == instant(row["startsAt"], zone) and instant(s["endsAt"], zone) == instant(row["endsAt"], zone) for s in slots):
+            if not any(s["available"] and instant(s["starts_at"], zone) == instant(row["startsAt"], zone) and instant(s["ends_at"], zone) == instant(row["endsAt"], zone) for s in response["slots"]):
                 raise SeedError("Cambió la disponibilidad; volver a simular.")
             fresh = load_appointments(api, [datetime.fromisoformat(row["startsAt"]).date() - timedelta(days=1),
                                             datetime.fromisoformat(row["startsAt"]).date()])
@@ -236,7 +242,7 @@ def seed(api, business_id, count=106, days_count=3, apply=False, now=None, calen
             if any((a["staff_member_id"] == row["staffMemberId"] or a["customer_id"] == row["customerId"])
                    and overlaps(start, end, a, zone) for a in fresh):
                 raise SeedError("Apareció un cruce; volver a simular.")
-            saved = api.request("/appointments", body=row)
+            saved = api.request("/appointments", body=appointment_payload(row))
             created_ids.add(saved["id"])
             created += 1
     except SeedError as error:

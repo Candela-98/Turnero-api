@@ -20,6 +20,10 @@ public interface ServOfferingRepository extends JpaRepository<ServiceOffering, L
     // Historical lookup includes removed services; catalog callers must filter deletedAt.
     Optional<ServiceOffering> findByIdAndBusinessId(Long id, Long businessId);
 
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("select s from ServiceOffering s where s.id = :id and s.businessId = :businessId and s.deletedAt is null")
+    Optional<ServiceOffering> findForShare(Long id, Long businessId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from ServiceOffering s where s.id = :id and s.businessId = :businessId and s.deletedAt is null")
     Optional<ServiceOffering> findForUpdate(Long id, Long businessId);

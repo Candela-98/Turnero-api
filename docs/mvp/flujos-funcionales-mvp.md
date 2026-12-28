@@ -253,7 +253,7 @@ Availability exceptions:
 ### Reglas
 
 - `requires_customer_login` debe quedar `false` en MVP.
-- `slot_interval_minutes` controla generacion de slots.
+- `slot_interval_minutes` controla el intervalo entre inicios de reservas públicas. La agenda administrativa permite inicios cada 15 minutos.
 - `manual_confirmation_enabled` define si booking entra `PENDING` o `CONFIRMED`.
 - Excepciones pueden aplicar al negocio completo o a un profesional.
 

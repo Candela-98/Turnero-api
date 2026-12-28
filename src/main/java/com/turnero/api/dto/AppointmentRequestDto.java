@@ -1,65 +1,52 @@
 package com.turnero.api.dto;
 
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.turnero.api.model.enums.AppointmentStatus;
-import com.turnero.api.model.enums.AppointmentSource;
-import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.Email;
-import jakarta.validation.constraints.Future;
-import jakarta.validation.constraints.Min;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
-import java.time.LocalDateTime;
-import lombok.Data;
+import jakarta.validation.constraints.Positive;
 import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import lombok.AllArgsConstructor;
+import jakarta.validation.constraints.AssertTrue;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
+import java.time.OffsetDateTime;
 
 @Data
 @Builder
+@NoArgsConstructor
+@AllArgsConstructor
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
 public class AppointmentRequestDto {
-
-    @Schema(description = "ID of the customer requesting the appointment", example = "1")
-    @NotNull(message = "Customer ID is required")
+    @Positive
     private Long customerId;
-
-    @Schema(description = "Customer name when the customer is not registered", example = "Juan Pérez")
-    private String customerName;
-
-    @Schema(description = "Customer email when the customer is not registered", example = "juan@email.com")
-    @Email(message = "Customer email must be valid")
-    private String customerEmail;
-
-    @Schema(description = "ID of the service offering for the appointment", example = "1")
-    @NotNull(message = "Service offering ID is required")
+    @Valid
+    private CustomerRequestDto customer;
+    @NotNull @Positive
     private Long serviceOfferingId;
-
-    @Schema(description = "ID of the staff member assigned to the appointment", example = "1")
-    @NotNull(message = "Staff member ID is required")
+    @NotNull @Positive
     private Long staffMemberId;
-
-    @Schema(description = "Appointment date and time", example = "2024-12-31T14:30:00")
-    @NotNull(message = "Appointment date and time is required")
-    @Future(message = "The date and time must be in the future")
-    private LocalDateTime startsAt;
-
-    @Schema(description = "Appointment end date and time", example = "2024-12-31T15:00:00")
-    private LocalDateTime endsAt;
-
-    @Schema(description = "Appointment duration in minutes", example = "30")
-    @Min(value = 1, message = "Minimum duration is 1 minute")
-    private int durationMinutes;
-
-    @Schema(description = "Appointment status", example = "PENDING")
-    @NotNull(message = "Appointment status is required")
+    @NotNull
+    @JsonFormat(without = JsonFormat.Feature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
+    private OffsetDateTime startsAt;
+    @NotNull
     private AppointmentStatus status;
-
-    @Schema(description = "Appointment source", example = "PUBLIC_BOOKING")
-    private AppointmentSource source;
-
-    @Schema(description = "Appointment price in cents", example = "1500000")
-    private int priceCents;
-
-    @Schema(description = "Customer notes for the appointment", example = "The customer prefers an afternoon schedule")
     private String customerNotes;
-
-    @Schema(description = "Internal notes for the appointment", example = "VIP customer")
     private String internalNotes;
 
+    @AssertTrue(message = "Provide exactly one of customer_id or customer.")
+    @JsonIgnore
+    public boolean isCustomerSelectionValid() {
+        return (customerId == null) != (customer == null);
+    }
+
+    @JsonAnySetter
+    public void rejectUnknownField(String field, Object value) {
+        throw new IllegalArgumentException("Unsupported appointment field: " + field);
+    }
 }

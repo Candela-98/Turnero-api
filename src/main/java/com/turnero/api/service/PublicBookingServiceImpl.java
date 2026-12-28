@@ -210,12 +210,11 @@ public class PublicBookingServiceImpl implements PublicBookingService{
             throw new ResourceNotFoundException("Staff member does not offer this service.");
         }
 
-        var slots = availabilityService.getAvailableSlotsForBusiness(context.business().getId(),
+        var slots = availabilityService.getPublicSlots(context.business().getId(),
                         from,
                         to,
                         serviceOfferingId,
-                        staffMemberId,
-                        null
+                        staffMemberId
                 );
 
         return slots.stream()
@@ -248,13 +247,12 @@ public class PublicBookingServiceImpl implements PublicBookingService{
 
             Long currentStaffMemberId = staff.getId();
 
-            var slots = availabilityService.getAvailableSlotsForBusiness(
+            var slots = availabilityService.getPublicSlots(
                             businessId,
                             from,
                             to,
                             serviceOfferingId,
-                            currentStaffMemberId,
-                            null
+                            currentStaffMemberId
             );
 
             for (var slot : slots) {
@@ -294,12 +292,11 @@ public class PublicBookingServiceImpl implements PublicBookingService{
 
     private boolean isSlotAvailableForStaff(Long businessId, Long serviceOfferingId, Long staffMemberId, LocalDateTime startsAt) {
 
-        List<AvailabilitySlotResponseDto> availableSlots = availabilityService.getAvailableSlotsForBusiness(businessId,
+        List<AvailabilitySlotResponseDto> availableSlots = availabilityService.getPublicSlots(businessId,
                         startsAt.toLocalDate(),
                         startsAt.toLocalDate(),
                         serviceOfferingId,
-                        staffMemberId,
-                        null
+                        staffMemberId
                 );
 
         return availableSlots.stream()

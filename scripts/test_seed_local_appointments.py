@@ -24,6 +24,7 @@ class FakeApi:
         self.customers = [{"id": i, "status": "ACTIVE"} for i in range(1, 5)]
         self.services = [{"id": 1, "status": "ACTIVE", "duration_minutes": 30, "price_cents": 5000}]
         self.closed = set()
+        self.zone = ZONE
 
     def pages(self, path, **params):
         if path == "/staff-members":
@@ -34,7 +35,7 @@ class FakeApi:
 
     def request(self, path, params=None, body=None):
         if path == "/business":
-            return {"id": 1, "timezone": ZONE.key}
+            return {"id": 1, "timezone": self.zone.key}
         if path.endswith("/service-offerings"):
             return self.services
         if path.startswith("/staff-members/"):
@@ -44,26 +45,34 @@ class FakeApi:
         if path == "/availability/slots":
             start = datetime.fromisoformat(params.get("from", params.get("date")))
             end = datetime.fromisoformat(params.get("to", params.get("date")))
-            slots = []
+            duration = next(item["duration_minutes"] for item in self.services
+                            if item["id"] == params["service_offering_id"])
+            days = []
             while start <= end:
+                slots = []
                 if start.date() not in self.closed:
-                    for i in range(18):
-                        begin = start.replace(hour=9) + timedelta(minutes=30*i)
-                        finish = begin + timedelta(minutes=30)
+                    for minute in range(0, 9 * 60 - duration + 1, 15):
+                        begin = start.replace(hour=9, tzinfo=self.zone) + timedelta(minutes=minute)
+                        finish = begin + timedelta(minutes=duration)
                         if not any(a["staff_member_id"] == params["staff_member_id"] and
                                    seed.overlaps(seed.instant(begin.isoformat(), ZONE), seed.instant(finish.isoformat(), ZONE), a, ZONE)
                                    for a in self.rows if a["status"] in ("PENDING", "CONFIRMED")):
-                            slots.append({"startsAt": begin.isoformat(), "endsAt": finish.isoformat(), "available": True})
+                            slots.append({"starts_at": begin.isoformat(), "ends_at": finish.isoformat(), "available": True})
+                days.append({"date": start.date().isoformat(), "slots": slots})
                 start += timedelta(days=1)
-            return slots
+            metadata = {key: params[key] for key in ("staff_member_id", "service_offering_id")}
+            metadata["timezone"] = self.zone.key
+            if "date" in params:
+                return {**metadata, **days[0]}
+            return {**metadata, "from": params["from"], "to": params["to"], "days": days}
         if path == "/appointments":
             if self.fail_after is not None and self.posts == self.fail_after:
                 raise seed.SeedError("Simulated HTTP 409")
             self.posts += 1
-            self.rows.append({"id": self.posts, "customer_id": body["customerId"],
-                              "staff_member_id": body["staffMemberId"], "service_offering_id": body["serviceOfferingId"],
-                              "starts_at": body["startsAt"], "ends_at": body["endsAt"],
-                              "status": body["status"], "internal_notes": body["internalNotes"]})
+            start = datetime.fromisoformat(body["starts_at"])
+            service = next(item for item in self.services if item["id"] == body["service_offering_id"])
+            self.rows.append({**body, "id": self.posts,
+                              "ends_at": (start + timedelta(minutes=service["duration_minutes"])).isoformat()})
             return {"id": self.posts}
         raise AssertionError(path)
 
@@ -93,6 +102,20 @@ class SeedTests(unittest.TestCase):
         self.run_seed(api, count=6, apply=True)
         self.run_seed(api, count=6, apply=True)
         self.assertEqual(api.posts, 6)
+
+    def test_fills_quarter_hour_gap_once_using_admin_availability(self):
+        api = FakeApi()
+        api.staff = api.staff[:1]
+        api.services[0]["duration_minutes"] = 15
+        for minute in (0, 30):
+            api.rows.append({"id": 700 + minute, "staff_member_id": 1, "customer_id": 1,
+                             "starts_at": f"2029-10-23T09:{minute:02}:00",
+                             "ends_at": f"2029-10-23T09:{minute+15:02}:00", "status": "CONFIRMED"})
+        self.run_seed(api, count=1, apply=True)
+        self.run_seed(api, count=1, apply=True)
+        self.assertEqual(api.posts, 1)
+        self.assertEqual(api.rows[-1]["starts_at"], "2029-10-23T09:15:00-03:00")
+        self.assertEqual(api.rows[-1]["ends_at"], "2029-10-23T09:30:00-03:00")
 
     def test_partial_failure_is_resumable(self):
         api = FakeApi()
@@ -141,8 +164,7 @@ class SeedTests(unittest.TestCase):
 
     def test_today_is_business_date_not_machine_date(self):
         api = FakeApi()
-        original = api.request
-        api.request = lambda path, *a, **kw: {"id": 1, "timezone": "Pacific/Honolulu"} if path == "/business" else original(path, *a, **kw)
+        api.zone = ZoneInfo("Pacific/Honolulu")
         with redirect_stdout(io.StringIO()):
             plan = seed.seed(api, 1, 3, now=datetime(2029, 10, 23, 1, tzinfo=timezone.utc))
         self.assertEqual(min(p["startsAt"][:10] for p in plan), "2029-10-22")
@@ -193,18 +215,19 @@ class SeedTests(unittest.TestCase):
         with self.assertRaisesRegex(seed.SeedError, "incompleto"):
             api.pages("/customers")
 
-    def test_http_write_uses_cookie_and_actual_camel_case_contract(self):
+    def test_http_write_uses_cookie_and_canonical_contract(self):
         api = seed.Api("http://localhost:8080", cookie="turnero_session=secret")
         api.opener.open = Mock(return_value=io.BytesIO(b'{"id":42}'))
         body = self.run_seed(FakeApi(), count=1)[0]
-        self.assertEqual(api.request("/appointments", body=body), {"id": 42})
+        self.assertEqual(api.request("/appointments", body=seed.appointment_payload(body)), {"id": 42})
         request = api.opener.open.call_args.args[0]
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.get_header("Cookie"), "turnero_session=secret")
         payload = seed.json.loads(request.data)
-        self.assertEqual(payload["durationMinutes"], 30)
-        self.assertEqual(payload["source"], "ADMIN")
-        self.assertNotIn("duration_minutes", payload)
+        self.assertEqual(payload["starts_at"], body["startsAt"])
+        self.assertIsNotNone(datetime.fromisoformat(payload["starts_at"]).utcoffset())
+        self.assertEqual(set(payload), {"customer_id", "service_offering_id", "staff_member_id",
+                                        "starts_at", "status", "internal_notes"})
 
     def test_http_auth_error_never_echoes_cookie_or_server_body(self):
         api = seed.Api("http://localhost:8080", cookie="turnero_session=secret")

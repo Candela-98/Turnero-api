@@ -1,9 +1,9 @@
 package com.turnero.api.service;
 
-import com.turnero.api.context.CurrentBusinessContext;
 import com.turnero.api.dto.AvailabilitySlotResponseDto;
 import com.turnero.api.exception.ResourceNotFoundException;
 import com.turnero.api.model.*;
+import com.turnero.api.model.enums.AppointmentSource;
 import com.turnero.api.model.enums.AppointmentStatus;
 import com.turnero.api.model.enums.AvailabilityExceptionsType;
 import com.turnero.api.model.enums.DayOfWeek;
@@ -21,9 +21,10 @@ import java.util.List;
 
 @Service
 @RequiredArgsConstructor
-public class AvailabilityServiceImpl implements AvailabilityService{
+public class AvailabilityServiceImpl implements AvailabilityService {
 
-    private final CurrentBusinessContext currentBusinessContext;
+    private static final int ADMIN_SLOT_INTERVAL_MINUTES = 15;
+
     private final BusinessHoursRepository businessHoursRepository;
     private final StaffWorkingHoursRepository staffWorkingHoursRepository;
     private final AvailabilityExceptionRepository availabilityExceptionRepository;
@@ -136,26 +137,21 @@ public class AvailabilityServiceImpl implements AvailabilityService{
     }
 
     @Override
-    public List<AvailabilitySlotResponseDto> getAvailableSlots(LocalDate from, LocalDate to, Long serviceOfferingId,
-            Long staffMemberId, Long excludeAppointmentId) {
-
-        Long businessId = currentBusinessContext.getCurrentBusinessId();
-
-        return getAvailableSlotsForBusiness(
-                businessId,
-                from,
-                to,
-                serviceOfferingId,
-                staffMemberId,
-                excludeAppointmentId
-        );
-
+    public List<AvailabilitySlotResponseDto> getPublicSlots(Long businessId, LocalDate from,
+            LocalDate to, Long serviceOfferingId, Long staffMemberId) {
+        return calculateSlots(businessId, from, to, serviceOfferingId, staffMemberId,
+                AppointmentSource.PUBLIC_BOOKING, null);
     }
 
     @Override
-    public List<AvailabilitySlotResponseDto> getAvailableSlotsForBusiness(Long businessId, LocalDate from,
+    public List<AvailabilitySlotResponseDto> getAdminSlots(Long businessId, LocalDate from,
             LocalDate to, Long serviceOfferingId, Long staffMemberId, Long excludeAppointmentId) {
+        return calculateSlots(businessId, from, to, serviceOfferingId, staffMemberId,
+                AppointmentSource.ADMIN, excludeAppointmentId);
+    }
 
+    private List<AvailabilitySlotResponseDto> calculateSlots(Long businessId, LocalDate from, LocalDate to,
+            Long serviceOfferingId, Long staffMemberId, AppointmentSource source, Long excludeAppointmentId) {
         validateDateRange(from, to);
 
         ServiceOffering serviceOffering = servOfferingRepository.findByIdAndBusinessId(serviceOfferingId, businessId)
@@ -195,7 +191,10 @@ public class AvailabilityServiceImpl implements AvailabilityService{
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Service duration must be greater than zero");
         }
 
-        int slotIntervalMinutes = bookingSettings.getSlotIntervalMinutes();
+        int slotIntervalMinutes = switch (source) {
+            case ADMIN -> ADMIN_SLOT_INTERVAL_MINUTES;
+            case PUBLIC_BOOKING -> bookingSettings.getSlotIntervalMinutes();
+        };
 
         if (slotIntervalMinutes <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Slot interval must be greater than zero");
