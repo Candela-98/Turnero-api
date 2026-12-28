@@ -84,7 +84,7 @@ public class AppointmentControllerTest {
                 .customerId(id)
                 .staffMemberId(3L)
                 .serviceOfferingId(2L)
-                .startsAt(LocalDateTime.now().plusDays(1))
+                .startsAt(java.time.OffsetDateTime.now().plusDays(1))
                 .customerNotes("Notes")
                 .internalNotes("VIP Customer")
                 .build();
@@ -209,7 +209,7 @@ public class AppointmentControllerTest {
         //Given
         Long id = 5L;
         AppointmentUpdateRequestDto request = getAppointmentUpdateRequestDto(id);
-        request.setStartsAt(LocalDateTime.now().minusDays(1));
+        request.setStartsAt(java.time.OffsetDateTime.now().minusDays(1));
 
 
         // When + Then

@@ -1106,7 +1106,7 @@ Response `200 OK`: el mismo `AppointmentReadDto` enriquecido de la colección. I
 
 ### PATCH `/api/v1/appointments/{appointment_id}`
 
-Admin autenticado. Edita turno.
+Admin autenticado. El cuerpo es parcial y usa snake_case.
 
 Request:
 
@@ -1116,20 +1116,18 @@ Request:
   "service_offering_id": 20,
   "staff_member_id": 1,
   "starts_at": "2026-04-28T16:00:00-03:00",
-  "status": "CONFIRMED",
   "customer_notes": "Llega 10 minutos tarde.",
-  "internal_notes": "Mantener largo arriba.",
-  "cancellation_reason": null
+  "internal_notes": "Mantener largo arriba."
 }
 ```
 
-Response `200 OK`: appointment actualizado.
+Devuelve `200 OK` con el turno actualizado en el formato de alta (`AppointmentResponseDto`, camelCase y horas locales del negocio).
 
-Reglas:
-
-- Si cambia servicio, recalcular `ends_at`, `duration_minutes` y `price_cents`.
-- Validar solapamiento excluyendo el mismo appointment.
-- Transiciones invalidas responden `409 INVALID_STATE_TRANSITION`.
+- Omitir una propiedad conserva su valor. Enviar `null` en una nota la borra. Los IDs deben ser positivos y `starts_at` debe ser futuro e incluir offset.
+- Los turnos pendientes y confirmados permiten cambiar cliente, profesional, servicio, inicio y notas. En los demás estados solo se admiten cambios de notas. Las transiciones usan sus propios endpoints.
+- Cambiar profesional, servicio o inicio exige un horario administrativo vigente. El servidor excluye el propio turno, verifica la asignación y recalcula fin, duración y precio. Editar solo notas o cliente conserva los valores históricos.
+- Devuelve `400` ante campos desconocidos, calculados, de estado o inválidos y `404` si el turno o una referencia no pertenece al negocio o no existe.
+- Los conflictos devuelven `409` sin cambios parciales, por ejemplo `SLOT_UNAVAILABLE`, `STAFF_SERVICE_MISMATCH` o `INVALID_STATE_TRANSITION`.
 
 ### POST `/api/v1/appointments/{appointment_id}/confirm`
 

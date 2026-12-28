@@ -33,6 +33,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.OffsetDateTime;
 import java.util.List;
 
 @Slf4j
@@ -61,25 +62,57 @@ public class AppointmentServiceImpl implements AppointmentService {
         }
     }
 
-    private void validateNoOverlap(Long staffMemberId, LocalDateTime newStart,int durationMinutes,
-                                   Long appointmentIdToExclude, Long businessId) {
+    private ZoneId businessZone(Long businessId) {
+        return ZoneId.of(businesses.findById(businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Business not found.")).getTimezone());
+    }
 
-        LocalDateTime newEnd = newStart.plusMinutes(durationMinutes);
-        List<Appointment> staffAppointments = appointmentRepository.findByStaffMemberIdAndBusinessId(
-                        staffMemberId,
-                        businessId);
-        boolean hasOverlap = staffAppointments.stream()
-                .filter(existing -> appointmentIdToExclude == null
-                        || !existing.getId().equals(appointmentIdToExclude))
-                .anyMatch(existing -> {
-                    LocalDateTime existingStart = existing.getStartsAt();
-                    LocalDateTime existingEnd = existingStart.plusMinutes(existing.getDurationMinutes());
-                    return newStart.isBefore(existingEnd) && newEnd.isAfter(existingStart);
-                });
-
-        if(hasOverlap) {
-            throw new AppointmentOverlapException("Staff member already has an appointment in this time range");
+    private record Schedule(Long staffId, ServiceOffering service, LocalDateTime start, LocalDateTime end) {
+        void applyTo(Appointment appointment) {
+            appointment.setStaffMemberId(staffId);
+            appointment.setServiceOfferingId(service.getId());
+            appointment.setStartsAt(start);
+            appointment.setEndsAt(end);
+            appointment.setDurationMinutes(service.getDurationMinutes());
+            appointment.setPriceCents(service.getPriceCents());
         }
+    }
+
+    private Schedule validateSchedule(Long businessId, ZoneId zone, Long staffId, Long serviceId,
+                                      OffsetDateTime requestedStart, Long excludeId, Long customerId) {
+        var startsAt = requestedStart.atZoneSameInstant(zone).toLocalDateTime();
+        if (!requestedStart.toInstant().isAfter(Instant.now())
+                || !startsAt.atZone(zone).toInstant().equals(requestedStart.toInstant())) {
+            throw new IllegalArgumentException("Start time must be future and representable in the business timezone.");
+        }
+
+        var staff = staffMemberRepository.findByIdAndBusinessIdForUpdate(staffId, businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Staff member not found."));
+        if (excludeId != null && staff.getStatus() != StaffMemberStatus.ACTIVE) {
+            throw new InvalidStateTransitionException("Staff member is not active.");
+        }
+        var service = serviceRepository.findForShare(serviceId, businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Service offering not found."));
+        if (staff.getStatus() != StaffMemberStatus.ACTIVE || service.getStatus() != ServiceOfferingStatus.ACTIVE
+                || !staffServices.existsByStaffMemberIdAndServiceOfferingId(staff.getId(), service.getId())) {
+            throw new AppointmentOverlapException("The professional does not offer the selected service.",
+                    "STAFF_SERVICE_MISMATCH");
+        }
+
+        if (customerId != null) validateExistingCustomer(customerId, businessId);
+
+        var endsAt = startsAt.plusMinutes(service.getDurationMinutes());
+        var date = startsAt.toLocalDate();
+        var zonedEnd = endsAt.atZone(zone);
+        boolean representable = zonedEnd.toLocalDateTime().equals(endsAt)
+                && Duration.between(requestedStart, zonedEnd).equals(Duration.ofMinutes(service.getDurationMinutes()));
+        boolean available = representable && availability.getAdminSlots(businessId, date, date, service.getId(), staff.getId(), excludeId)
+                .stream().anyMatch(slot -> slot.isAvailable() && startsAt.equals(slot.getStartsAt())
+                        && endsAt.equals(slot.getEndsAt()));
+        if (!available || !requestedStart.toInstant().isAfter(Instant.now())) {
+            throw new AppointmentOverlapException("The selected slot is not available.", "SLOT_UNAVAILABLE");
+        }
+        return new Schedule(staff.getId(), service, startsAt, endsAt);
     }
 
     @Override
@@ -93,40 +126,10 @@ public class AppointmentServiceImpl implements AppointmentService {
         }
 
         Long businessId = currentBusinessContext.getCurrentBusinessId();
-        ZoneId zone = ZoneId.of(businesses.findById(businessId)
-                .orElseThrow(() -> new ResourceNotFoundException("Business not found.")).getTimezone());
-        var requestedStart = request.getStartsAt();
-        var startsAt = requestedStart.atZoneSameInstant(zone).toLocalDateTime();
-        if (!requestedStart.toInstant().isAfter(Instant.now())
-                || !startsAt.atZone(zone).toInstant().equals(requestedStart.toInstant())) {
-            throw new IllegalArgumentException("Start time must be future and representable in the business timezone.");
-        }
-
-        var staff = staffMemberRepository.findByIdAndBusinessIdForUpdate(request.getStaffMemberId(), businessId)
-                .orElseThrow(() -> new ResourceNotFoundException("Staff member not found."));
-        var service = serviceRepository.findForShare(request.getServiceOfferingId(), businessId)
-                .orElseThrow(() -> new ResourceNotFoundException("Service offering not found."));
-        if (staff.getStatus() != StaffMemberStatus.ACTIVE || service.getStatus() != ServiceOfferingStatus.ACTIVE
-                || !staffServices.existsByStaffMemberIdAndServiceOfferingId(staff.getId(), service.getId())) {
-            throw new AppointmentOverlapException("The professional does not offer the selected service.",
-                    "STAFF_SERVICE_MISMATCH");
-        }
-
+        ZoneId zone = businessZone(businessId);
         Long customerId = request.getCustomerId();
-        if (customerId != null) validateExistingCustomer(customerId, businessId);
-
-        var endsAt = startsAt.plusMinutes(service.getDurationMinutes());
-        var date = startsAt.toLocalDate();
-        var zonedEnd = endsAt.atZone(zone);
-        boolean representable = zonedEnd.toLocalDateTime().equals(endsAt)
-                && Duration.between(requestedStart, zonedEnd).equals(Duration.ofMinutes(service.getDurationMinutes()));
-        boolean available = representable && availability.getAdminSlots(businessId, date, date, service.getId(), staff.getId(), null)
-                .stream().anyMatch(slot -> slot.isAvailable() && startsAt.equals(slot.getStartsAt())
-                        && endsAt.equals(slot.getEndsAt()));
-        if (!available || !requestedStart.toInstant().isAfter(Instant.now())) {
-            throw new AppointmentOverlapException("The selected slot is not available.", "SLOT_UNAVAILABLE");
-        }
-
+        var schedule = validateSchedule(businessId, zone, request.getStaffMemberId(),
+                request.getServiceOfferingId(), request.getStartsAt(), null, customerId);
         if (customerId == null) {
             var customer = request.getCustomer();
             customerId = customerService.saveCustomer(Customer.builder().name(customer.getName())
@@ -134,11 +137,10 @@ public class AppointmentServiceImpl implements AppointmentService {
         }
         var now = LocalDateTime.now(zone);
         var appointment = Appointment.builder().businessId(businessId).customerId(customerId)
-                .staffMemberId(staff.getId()).serviceOfferingId(service.getId()).source(AppointmentSource.ADMIN)
-                .startsAt(startsAt).endsAt(endsAt).durationMinutes(service.getDurationMinutes())
-                .priceCents(service.getPriceCents()).status(request.getStatus())
+                .source(AppointmentSource.ADMIN).status(request.getStatus())
                 .customerNotes(request.getCustomerNotes()).internalNotes(request.getInternalNotes())
                 .createdAt(now).updatedAt(now).build();
+        schedule.applyTo(appointment);
         return appointmentMapper.toResponseDto(appointmentRepository.save(appointment));
     }
 
@@ -157,97 +159,36 @@ public class AppointmentServiceImpl implements AppointmentService {
 
     @Override
     @Transactional
-    public AppointmentResponseDto updateAppointment(
-            Long id,
-            AppointmentUpdateRequestDto request) {
-
+    public AppointmentResponseDto updateAppointment(Long id, AppointmentUpdateRequestDto request) {
+        if (id <= 0) throw new IllegalArgumentException("Invalid appointment ID.");
         Long businessId = currentBusinessContext.getCurrentBusinessId();
-
-        Appointment existingAppointment =
-                appointmentRepository.findByIdAndBusinessId(id, businessId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Appointment not found with ID: " + id));
-
-        if (request.getCustomerId() != null) {
-            if (!customerRepository.existsByIdAndBusinessId(request.getCustomerId(), businessId)) {
-                throw new ResourceNotFoundException("Customer not found.");
-            }
-            existingAppointment.setCustomerId(request.getCustomerId());
+        var appointment = appointmentRepository.findByIdAndBusinessIdForUpdate(id, businessId)
+                .orElseThrow(() -> new ResourceNotFoundException("Appointment not found."));
+        ZoneId zone = businessZone(businessId);
+        Long staffId = request.getStaffMemberId() == null ? appointment.getStaffMemberId() : request.getStaffMemberId();
+        Long serviceId = request.getServiceOfferingId() == null ? appointment.getServiceOfferingId() : request.getServiceOfferingId();
+        var original = appointment.getStartsAt().atZone(zone).toOffsetDateTime();
+        var start = request.getStartsAt() == null ? original : request.getStartsAt();
+        boolean changesSchedule = !staffId.equals(appointment.getStaffMemberId())
+                || !serviceId.equals(appointment.getServiceOfferingId()) || !start.isEqual(original);
+        boolean changesCustomer = request.getCustomerId() != null && !request.getCustomerId().equals(appointment.getCustomerId());
+        if ((changesSchedule || changesCustomer) && appointment.getStatus() != AppointmentStatus.PENDING
+                && appointment.getStatus() != AppointmentStatus.CONFIRMED) {
+            throw new InvalidStateTransitionException("Only notes can be edited on a closed appointment.");
         }
 
-        boolean changesSchedule = request.getStaffMemberId() != null || request.getStartsAt() != null || request.getServiceOfferingId() != null;
         if (changesSchedule) {
-            Long target = request.getStaffMemberId() == null ? existingAppointment.getStaffMemberId() : request.getStaffMemberId();
-            java.util.stream.Stream.of(existingAppointment.getStaffMemberId(), target).distinct().sorted()
-                    .forEach(staffId -> {
-                        var member = staffMemberRepository.findByIdAndBusinessIdForUpdate(staffId, businessId)
-                                .orElseThrow(() -> new ResourceNotFoundException("Staff member not found."));
-                        if (staffId.equals(target) && member.getStatus() != StaffMemberStatus.ACTIVE) {
-                            throw new InvalidStateTransitionException("Staff member is not active");
-                        }
-                    });
+            var schedule = validateSchedule(businessId, zone, staffId, serviceId, start, id,
+                    changesCustomer ? request.getCustomerId() : null);
+            schedule.applyTo(appointment);
+        } else if (changesCustomer) {
+            validateExistingCustomer(request.getCustomerId(), businessId);
         }
-
-        if (request.getStaffMemberId() != null) {
-            if (!staffMemberRepository.existsByIdAndBusinessId(
-                    request.getStaffMemberId(),
-                    businessId
-            )) {
-                throw new ResourceNotFoundException("Staff member not found.");
-            }
-
-            existingAppointment.setStaffMemberId(request.getStaffMemberId());
-        }
-
-        boolean serviceChanged = request.getServiceOfferingId() != null && !request.getServiceOfferingId()
-                        .equals(existingAppointment.getServiceOfferingId());
-
-        if (serviceChanged) {
-            ServiceOffering serviceOffering =
-                    serviceRepository.findByIdAndBusinessId(request.getServiceOfferingId(), businessId)
-                            .filter(service -> service.getDeletedAt() == null)
-                            .orElseThrow(() -> new ResourceNotFoundException("Service offering not found."));
-
-            existingAppointment.setServiceOfferingId(serviceOffering.getId());
-            existingAppointment.setDurationMinutes(
-                    serviceOffering.getDurationMinutes()
-            );
-            existingAppointment.setPriceCents(
-                    serviceOffering.getPriceCents()
-            );
-        }
-
-        if (request.getStartsAt() != null) {
-            existingAppointment.setStartsAt(request.getStartsAt());
-        }
-
-        if (serviceChanged || request.getStartsAt() != null) {
-            existingAppointment.setEndsAt(existingAppointment.getStartsAt()
-                            .plusMinutes(existingAppointment.getDurationMinutes())
-            );
-        }
-
-        if (request.getCustomerNotes() != null) {
-            existingAppointment.setCustomerNotes(request.getCustomerNotes());
-        }
-
-        if (request.getInternalNotes() != null) {
-            existingAppointment.setInternalNotes(request.getInternalNotes());
-        }
-
-        validateNoOverlap(
-                existingAppointment.getStaffMemberId(),
-                existingAppointment.getStartsAt(),
-                existingAppointment.getDurationMinutes(),
-                id,
-                businessId
-        );
-
-        existingAppointment.setUpdatedAt(LocalDateTime.now());
-
-        Appointment updatedAppointment = appointmentRepository.save(existingAppointment);
-        log.info("Appointment with id={} businessId={} successfully updated.", id, businessId);
-
-        return appointmentMapper.toResponseDto(updatedAppointment);
+        if (changesCustomer) appointment.setCustomerId(request.getCustomerId());
+        if (request.hasCustomerNotes()) appointment.setCustomerNotes(request.getCustomerNotes());
+        if (request.hasInternalNotes()) appointment.setInternalNotes(request.getInternalNotes());
+        appointment.setUpdatedAt(LocalDateTime.now(zone));
+        return appointmentMapper.toResponseDto(appointmentRepository.save(appointment));
     }
 
     private void validateStatusTransition(AppointmentStatus currentStatus, AppointmentStatus targetStatus) {

@@ -171,7 +171,6 @@ public class AppointmentControllerIT {
                 .customerId(1L)
                 .serviceOfferingId(1L)
                 .staffMemberId(1L)
-                .startsAt(LocalDateTime.now().plusDays(2))
                 .customerNotes("Updated appointment")
                 .internalNotes("Internal notes")
                 .build();
@@ -270,6 +269,19 @@ public class AppointmentControllerIT {
     }
 
     @Test
+    void patchRejectsServerFieldsNullIdsAndLocalTime() throws Exception {
+        for (String field : List.of("ends_at", "duration_minutes", "price_cents", "source", "status",
+                "cancellation_reason", "business_id", "customer", "priceCents", "customer_id", "staff_member_id")) {
+            mockMvc.perform(patch(BASE_URL + "/1").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"" + field + "\":null}"))
+                    .andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(patch(BASE_URL + "/1").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"starts_at\":\"2035-05-01T12:00:00\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void updateAppointment_whenRequestIsValid_updatesAppointment_andReturns200() throws Exception{
         //Given
         Customer customer = customerRepository.save(getCustomerEntity());
@@ -292,7 +304,7 @@ public class AppointmentControllerIT {
         dto.setCustomerId(customer.getId());
         dto.setServiceOfferingId(serviceOffering.getId());
         dto.setStaffMemberId(staffMember.getId());
-        dto.setStartsAt(LocalDateTime.now().plusDays(2));
+        var originalStart = saved.getStartsAt();
         dto.setCustomerNotes("Updated appointment");
 
         // When
@@ -304,7 +316,7 @@ public class AppointmentControllerIT {
         // Then
         Appointment updated = appointmentRepository.findById(saved.getId()).orElseThrow();
 
-        assertThat(updated.getStartsAt()).isEqualTo(dto.getStartsAt());
+        assertThat(updated.getStartsAt()).isEqualTo(originalStart);
         assertThat(updated.getDurationMinutes()).isEqualTo(60);
         assertThat(updated.getCustomerNotes()).isEqualTo("Updated appointment");
         assertThat(updated.getCreatedAt()).isEqualTo(originalCreatedAt);
