@@ -1,6 +1,7 @@
 package com.turnero.api.config;
 
 import com.turnero.api.model.UserSession;
+import com.turnero.api.model.enums.SessionScope;
 import com.turnero.api.repository.UserSessionRepository;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
@@ -70,7 +71,10 @@ class RequestIdFilterTest {
         String hash = HexFormat.of().formatHex(
                 MessageDigest.getInstance("SHA-256").digest(rawToken.getBytes(StandardCharsets.UTF_8)));
         given(userSessionRepository.findBySessionTokenHash(hash))
-                .willReturn(Optional.of(UserSession.builder().expiresAt(LocalDateTime.now().minusDays(1)).build()));
+                .willReturn(Optional.of(UserSession.builder()
+                        .scope(SessionScope.ADMIN)
+                        .expiresAt(LocalDateTime.now().minusDays(1))
+                        .build()));
 
         mockMvc.perform(get("/api/v1/auth/me").cookie(new Cookie("turnero_session", rawToken)))
                 .andExpect(status().isUnauthorized())
