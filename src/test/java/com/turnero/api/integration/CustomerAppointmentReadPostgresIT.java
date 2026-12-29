@@ -36,6 +36,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -191,21 +192,39 @@ class CustomerAppointmentReadPostgresIT {
     }
 
     @Test
-    void linkedGuestAppointmentsStayExcludedAndAnExplicitOwnerInTheSameProfileIsVisible() throws Exception {
-        String guestSlug = slug + "-guest";
-        long guestBusiness = business(guestSlug, "UTC");
-        long guest = customer(guestBusiness, null, "guest@example.test");
-        long guestService = service(guestBusiness, "Guest service");
-        long guestStaff = staff(guestBusiness, "Guest professional");
-        long invited = appointment(guestBusiness, guest, null, guestService, guestStaff, start, "CONFIRMED");
+    void historicalEmailConflictLeavesGuestAndReservationUntouched() throws Exception {
+        long guest = customer(business, null, "guest@example.test");
+        long invited = appointment(business, guest, null, service, staff, start, "CONFIRMED");
+        var before = jdbc.queryForMap("SELECT * FROM customers WHERE id = ?", guest);
+        var reservation = jdbc.queryForMap("SELECT * FROM appointments WHERE id = ?", invited);
         given(google.verify("guest-token")).willReturn(new GoogleIdentityDto(slug, "guest@example.test", true));
-        var login = auth.login(guestSlug, "guest-token", null, null);
-        assertThat(login.response().customer().id()).isEqualTo(guest);
-        long linkedUser = jdbc.queryForObject("SELECT user_id FROM customers WHERE id = ?", Long.class, guest);
+
+        mvc.perform(post("/api/v1/customer/businesses/{slug}/auth/google", slug)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("id_token", "guest-token"))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CUSTOMER_IDENTITY_CONFLICT"))
+                .andExpect(jsonPath("$.customer").doesNotExist())
+                .andExpect(header().doesNotExist("Set-Cookie"));
+
+        assertThat(jdbc.queryForMap("SELECT * FROM customers WHERE id = ?", guest)).isEqualTo(before);
+        assertThat(jdbc.queryForMap("SELECT * FROM appointments WHERE id = ?", invited)).isEqualTo(reservation);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE auth_subject = ?", Long.class, slug)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM user_sessions WHERE customer_id = ?", Long.class, guest)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM customers WHERE business_id = ?", Long.class, business)).isEqualTo(3);
+    }
+
+    @Test
+    void stableLinkShowsOnlyExplicitlyOwnedAppointmentsOnTheSameProfile() throws Exception {
+        long invited = appointment(business, customer, null, service, staff, start, "CONFIRMED");
+        String subject = jdbc.queryForObject("SELECT auth_subject FROM users WHERE id = ?", String.class, user);
+        given(google.verify("linked-token")).willReturn(new GoogleIdentityDto(subject, "changed@example.test", true));
+        var login = auth.login(slug, "linked-token", null, null);
+        assertThat(login.response().customer().id()).isEqualTo(customer);
         Cookie cookie = new Cookie(properties.getCustomerCookieName(), login.token());
-        assertThat(ids(list(guestSlug, cookie, ""))).isEmpty();
-        long own = appointment(guestBusiness, guest, linkedUser, guestService, guestStaff, start.plusDays(1), "CONFIRMED");
-        assertThat(ids(list(guestSlug, cookie, ""))).containsExactly(own);
+        assertThat(ids(list(slug, cookie, ""))).isEmpty();
+        long own = appointment(business, customer, user, service, staff, start.plusDays(1), "CONFIRMED");
+        assertThat(ids(list(slug, cookie, ""))).containsExactly(own);
         assertThat(jdbc.queryForObject("SELECT owner_user_id FROM appointments WHERE id = ?", Long.class, invited)).isNull();
     }
 
@@ -288,19 +307,50 @@ class CustomerAppointmentReadPostgresIT {
     }
 
     @Test
-    void legacyReassignmentKeepsNullOwnershipAndAdminCreationCannotChooseAnOwner() throws Exception {
+    void legacyReassignmentChangesCustomerWithoutAssigningOwnership() throws Exception {
         long id = appointment(business, customer, null, service, staff, start, "CONFIRMED");
         mvc.perform(patch("/api/v1/appointments/{id}", id).cookie(admin).contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("customerId", secondCustomer)))).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT customer_id FROM appointments WHERE id = ?", Long.class, id)).isEqualTo(secondCustomer);
         assertThat(jdbc.queryForObject("SELECT owner_user_id FROM appointments WHERE id = ?", Long.class, id)).isNull();
+    }
+
+    @Test
+    void adminCreationRejectsOwnerSelectionAndCreatesUnownedAppointmentWithoutIt() throws Exception {
+        String day = start.getDayOfWeek().name();
+        jdbc.update("""
+                INSERT INTO booking_settings (business_id, public_booking_enabled, requires_customer_login,
+                    booking_window_days, min_notice_hours, cancellation_notice_hours, slot_interval_minutes,
+                    manual_confirmation_enabled, whatsapp_reminders_enabled, created_at, updated_at)
+                VALUES (?, true, false, 30, 0, 0, 30, false, false, NOW(), NOW())
+                """, business);
+        jdbc.update("INSERT INTO staff_service_offerings(staff_member_id, service_offering_id) VALUES (?, ?)", staff, service);
+        jdbc.update("""
+                INSERT INTO business_hours(business_id, day_of_week, opens_at, closes_at, is_closed)
+                VALUES (?, ?, '09:00', '18:00', false)
+                """, business, day);
+        jdbc.update("""
+                INSERT INTO staff_working_hours(staff_member_id, day_of_week, starts_at, ends_at, is_available)
+                VALUES (?, ?, '09:00', '18:00', true)
+                """, staff, day);
+        var body = json.createObjectNode()
+                .put("customer_id", customer)
+                .put("service_offering_id", service)
+                .put("staff_member_id", staff)
+                .put("starts_at", start.atZone(ZoneId.of("America/Argentina/Buenos_Aires")).toOffsetDateTime().toString())
+                .put("status", "CONFIRMED");
+
         mvc.perform(post("/api/v1/appointments").cookie(admin).contentType(MediaType.APPLICATION_JSON)
-                        .content(json.writeValueAsString(Map.of("customerId", customer, "serviceOfferingId", service,
-                                "staffMemberId", staff, "startsAt", start.plusDays(1).toString(), "durationMinutes", 30,
-                                "endsAt", start.plusDays(1).plusMinutes(30).toString(), "priceCents", 1000,
-                                "source", "ADMIN", "status", "CONFIRMED", "ownerUserId", user))))
+                        .content(json.writeValueAsString(body.deepCopy().put("owner_user_id", user))))
+                .andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE business_id = ?", Long.class, business)).isZero();
+
+        mvc.perform(post("/api/v1/appointments").cookie(admin).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(body)))
                 .andExpect(status().isCreated());
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE business_id=? AND owner_user_id IS NOT NULL",
-                Long.class, business)).isZero();
+        assertThat(jdbc.queryForObject("""
+                SELECT owner_user_id FROM appointments WHERE business_id = ? AND customer_id = ? AND source = 'ADMIN'
+                """, Long.class, business, customer)).isNull();
     }
 
     @Test
