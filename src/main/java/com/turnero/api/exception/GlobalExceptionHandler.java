@@ -179,7 +179,7 @@ public class GlobalExceptionHandler {
         ErrorResponse errorResponse = ErrorResponse.builder()
                 .status(HttpStatus.CONFLICT.value())
                 .error(HttpStatus.CONFLICT.getReasonPhrase())
-                .code("CONFLICT")
+                .code(ex.getCode())
                 .message(ex.getMessage())
                 .details(null)
                 .path(request.getRequestURI())

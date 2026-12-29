@@ -14,7 +14,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.Optional;
 
@@ -32,7 +31,6 @@ class CustomerAuthServiceTest {
     @Mock CustomerRepository customers;
     @Mock CustomerWriteLock customerWriteLock;
     @Mock SessionService sessions;
-    @Mock JdbcTemplate jdbc;
     @InjectMocks CustomerAuthService auth;
 
     @Test
@@ -61,7 +59,7 @@ class CustomerAuthServiceTest {
         given(google.verify("invalid")).willThrow(new UnauthorizedException("Invalid Google ID token"));
         assertThatThrownBy(() -> auth.login("studio", "invalid", null, null))
                 .isInstanceOf(UnauthorizedException.class);
-        verifyNoInteractions(businesses, customerWriteLock, users, customers, sessions, jdbc);
+        verifyNoInteractions(businesses, customerWriteLock, users, customers, sessions);
     }
 
     @Test
@@ -69,6 +67,6 @@ class CustomerAuthServiceTest {
         given(google.verify("unverified")).willReturn(new GoogleIdentityDto("subject", "unverified@example.test", false));
         assertThatThrownBy(() -> auth.login("studio", "unverified", null, null))
                 .isInstanceOf(UnauthorizedException.class);
-        verifyNoInteractions(businesses, customerWriteLock, users, customers, sessions, jdbc);
+        verifyNoInteractions(businesses, customerWriteLock, users, customers, sessions);
     }
 }

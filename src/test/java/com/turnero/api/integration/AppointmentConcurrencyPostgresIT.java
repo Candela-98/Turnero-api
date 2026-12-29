@@ -1,6 +1,16 @@
 package com.turnero.api.integration;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.turnero.api.context.CurrentBusinessContext;
+import com.turnero.api.controller.AppointmentController;
+import com.turnero.api.controller.PublicBookingController;
+import com.turnero.api.dto.CustomerRequestDto;
+import com.turnero.api.exception.GlobalExceptionHandler;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import com.turnero.api.dto.AdminAvailabilityResponse;
 import com.turnero.api.dto.AppointmentRequestDto;
 import com.turnero.api.dto.PublicAppointmentCustomerRequestDto;
 import com.turnero.api.dto.PublicAppointmentRequestDto;
@@ -9,6 +19,7 @@ import com.turnero.api.model.*;
 import com.turnero.api.model.enums.*;
 import com.turnero.api.repository.*;
 import com.turnero.api.security.PublicTokenHasher;
+import com.turnero.api.service.AdminAvailabilityService;
 import com.turnero.api.service.AppointmentService;
 import com.turnero.api.service.PublicBookingService;
 import jakarta.persistence.EntityManager;
@@ -37,12 +48,16 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.*;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
@@ -84,6 +99,10 @@ class AppointmentConcurrencyPostgresIT {
     }
 
     @Autowired AppointmentService admin;
+    @Autowired AdminAvailabilityService adminAvailability;
+    @Autowired AppointmentController controller;
+    @Autowired PublicBookingController publicController;
+    @Autowired ObjectMapper json;
     @Autowired PublicBookingService booking;
     @Autowired AppointmentRepository appointments;
     @Autowired BusinessRepository businesses;
@@ -92,6 +111,7 @@ class AppointmentConcurrencyPostgresIT {
     @Autowired StaffServiceOfferingRepository assignments;
     @Autowired CustomerRepository customers;
     @Autowired BookingSettingsRepository settings;
+    @Autowired AvailabilityExceptionRepository exceptions;
     @Autowired BusinessHoursRepository businessHours;
     @Autowired StaffWorkingHoursRepository workingHours;
     @MockitoSpyBean AppointmentPublicTokenRepository tokens;
@@ -138,6 +158,17 @@ class AppointmentConcurrencyPostgresIT {
                 assignments.saveAndFlush(StaffServiceOffering.builder()
                         .staffMemberId(staffId).serviceOfferingId(serviceOfferingId).build());
             }
+            settings.saveAndFlush(BookingSettings.builder().businessId(businessId).publicBookingEnabled(true)
+                    .requiresCustomerLogin(false).bookingWindowDays(30).minNoticeHours(0)
+                    .cancellationNoticeHours(0).slotIntervalMinutes(15)
+                    .manualConfirmationEnabled(false).createdAt(now).updatedAt(now).build());
+            var day = com.turnero.api.model.enums.DayOfWeek.valueOf(startsAt.getDayOfWeek().name());
+            businessHours.saveAndFlush(BusinessHours.builder().businessId(businessId).dayOfWeek(day)
+                    .isClosed(false).opensAt(LocalTime.of(9, 0)).closesAt(LocalTime.of(18, 0)).build());
+            for (Long staffId : List.of(staffMemberId, secondStaffMemberId)) {
+                workingHours.saveAndFlush(StaffWorkingHours.builder().staffMemberId(staffId).dayOfWeek(day)
+                        .isAvailable(true).startsAt(LocalTime.of(9, 0)).endsAt(LocalTime.of(18, 0)).build());
+            }
             firstCustomerId = persistCustomer("First customer", "first-" + fixtureId + "@example.com",
                     "111111111", now);
             secondCustomerId = persistCustomer("Second customer", "second-" + fixtureId + "@example.com",
@@ -164,26 +195,16 @@ class AppointmentConcurrencyPostgresIT {
         return adminRequest(customerId, staffMemberId, startsAt);
     }
 
-    // Deliberately coherent snapshots: TURN-105/109 input invariants are not repaired by these tests.
     AppointmentRequestDto adminRequest(Long customerId, Long requestedStaffId, LocalDateTime requestedStart) {
         return AppointmentRequestDto.builder().customerId(customerId).staffMemberId(requestedStaffId)
-                .serviceOfferingId(serviceOfferingId).startsAt(requestedStart)
-                .endsAt(requestedStart.plusMinutes(DURATION_MINUTES)).durationMinutes(DURATION_MINUTES)
-                .priceCents(PRICE_CENTS).status(AppointmentStatus.CONFIRMED).source(AppointmentSource.ADMIN).build();
+                .serviceOfferingId(serviceOfferingId).startsAt(requestedStart.atZone(BUSINESS_ZONE).toOffsetDateTime())
+                .status(AppointmentStatus.CONFIRMED).build();
     }
 
     private void preparePublicBooking(boolean manualConfirmation) {
-        LocalDateTime now = LocalDateTime.now(BUSINESS_ZONE);
         newTransaction().executeWithoutResult(status -> {
-            settings.saveAndFlush(BookingSettings.builder().businessId(businessId).publicBookingEnabled(true)
-                    .requiresCustomerLogin(false).bookingWindowDays(30).minNoticeHours(0)
-                    .cancellationNoticeHours(0).slotIntervalMinutes(15)
-                    .manualConfirmationEnabled(manualConfirmation).createdAt(now).updatedAt(now).build());
-            var day = com.turnero.api.model.enums.DayOfWeek.valueOf(startsAt.getDayOfWeek().name());
-            businessHours.saveAndFlush(BusinessHours.builder().businessId(businessId).dayOfWeek(day)
-                    .isClosed(false).opensAt(LocalTime.of(9, 0)).closesAt(LocalTime.of(18, 0)).build());
-            workingHours.saveAndFlush(StaffWorkingHours.builder().staffMemberId(staffMemberId).dayOfWeek(day)
-                    .isAvailable(true).startsAt(LocalTime.of(9, 0)).endsAt(LocalTime.of(18, 0)).build());
+            var config = settings.findByBusinessId(businessId).orElseThrow();
+            config.setManualConfirmationEnabled(manualConfirmation);
         });
     }
 
@@ -209,6 +230,139 @@ class AppointmentConcurrencyPostgresIT {
         return new Booking(response.getAppointmentId(), response.getCancelToken());
     }
 
+    private void setPublicInterval(int minutes) {
+        newTransaction().executeWithoutResult(status ->
+                settings.findByBusinessId(businessId).orElseThrow().setSlotIntervalMinutes(minutes));
+    }
+
+    private List<LocalDateTime> adminStarts(Long serviceId) {
+        var day = startsAt.toLocalDate();
+        var result = (AdminAvailabilityResponse.Daily) adminAvailability.find(
+                day, null, null, serviceId, staffMemberId, null);
+        return result.slots().stream().map(slot -> slot.startsAt().toLocalDateTime()).toList();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {15, 30, 45, 60})
+    void onlyPublicAvailabilityAndBookingFollowConfiguredInterval(int interval) {
+        setPublicInterval(interval);
+        var day = startsAt.toLocalDate();
+        var opening = day.atTime(9, 0);
+        var quarterPast = opening.plusMinutes(15);
+        assertThat(adminStarts(serviceOfferingId)).startsWith(opening, quarterPast, opening.plusMinutes(30));
+
+        var expected = new ArrayList<LocalDateTime>();
+        for (var start = opening; !start.plusMinutes(DURATION_MINUTES).isAfter(day.atTime(18, 0));
+             start = start.plusMinutes(interval)) {
+            expected.add(start);
+        }
+        for (boolean anyStaff : List.of(false, true)) {
+            var slots = booking.getPublicAvailability(businessSlug, day, day, serviceOfferingId,
+                    anyStaff ? null : staffMemberId);
+            assertThat(slots).extracting(slot -> slot.getStartsAt()).containsExactlyInAnyOrderElementsOf(expected);
+            if (interval > 15) {
+                var request = publicRequest(publicFirstEmail, "333333333", quarterPast);
+                if (anyStaff) request.setStaffMemberId("any");
+                assertThatThrownBy(() -> reservePublic(request)).isInstanceOf(AppointmentOverlapException.class);
+            }
+        }
+        assertThat(persistedAppointments()).isEmpty();
+        assertThat(customerCount(publicFirstEmail)).isZero();
+        assertThat(tokenCount()).isZero();
+
+        var allowed = opening.plusMinutes(interval);
+        reservePublic(publicRequest(publicFirstEmail, "333333333", allowed));
+        assertThat(persistedAppointments()).extracting(Appointment::getStartsAt).containsExactly(allowed);
+        assertThat(tokenCount()).isOne();
+        assertThat(adminStarts(serviceOfferingId)).doesNotContain(allowed, allowed.plusMinutes(15));
+    }
+
+    @Test
+    void bothIntervalsStartAtTheEffectiveOpeningAndRespectSpecialClosingTime() {
+        setPublicInterval(30);
+        var day = startsAt.toLocalDate();
+        exceptions.saveAndFlush(AvailabilityException.builder().businessId(businessId).staffMemberId(staffMemberId)
+                .date(day).type(AvailabilityExceptionsType.SPECIAL_HOURS)
+                .startsAt(LocalTime.of(9, 10)).endsAt(LocalTime.of(10, 10)).build());
+
+        assertThat(adminStarts(serviceOfferingId))
+                .containsExactly(day.atTime(9, 10), day.atTime(9, 25), day.atTime(9, 40));
+        assertThat(booking.getPublicAvailability(businessSlug, day, day, serviceOfferingId, staffMemberId))
+                .extracting(slot -> slot.getStartsAt()).containsExactly(day.atTime(9, 10), day.atTime(9, 40));
+        assertThatThrownBy(() -> reserveAdmin(adminRequest(firstCustomerId, staffMemberId, day.atTime(9, 15))))
+                .isInstanceOf(AppointmentOverlapException.class);
+    }
+
+    @Test
+    void onlyAdminCanFillQuarterHourGapAndOnlyWithAServiceThatFits() {
+        setPublicInterval(30);
+        var now = LocalDateTime.now(BUSINESS_ZONE);
+        var shortId = services.saveAndFlush(ServiceOffering.builder().businessId(businessId)
+                .name("Barba premium").durationMinutes(15).priceCents(PRICE_CENTS)
+                .status(ServiceOfferingStatus.ACTIVE).createdAt(now).updatedAt(now).build()).getId();
+        assignments.saveAndFlush(StaffServiceOffering.builder()
+                .staffMemberId(staffMemberId).serviceOfferingId(shortId).build());
+        var day = startsAt.toLocalDate();
+        var gap = day.atTime(9, 15);
+        for (int minute : List.of(0, 30)) {
+            var existing = adminRequest(firstCustomerId, staffMemberId, day.atTime(9, minute));
+            existing.setServiceOfferingId(shortId);
+            reserveAdmin(existing);
+        }
+
+        assertThat(adminStarts(shortId)).startsWith(gap, day.atTime(9, 45));
+        assertThat(adminStarts(serviceOfferingId)).doesNotContain(gap);
+        var request = adminRequest(secondCustomerId, staffMemberId, gap);
+        assertThatThrownBy(() -> reserveAdmin(request)).isInstanceOf(AppointmentOverlapException.class);
+
+        assertThat(booking.getPublicAvailability(businessSlug, day, day, shortId, staffMemberId))
+                .extracting(slot -> slot.getStartsAt()).startsWith(day.atTime(10, 0));
+        var publicRequest = publicRequest(publicFirstEmail, "333333333", gap);
+        publicRequest.setServiceOfferingId(shortId);
+        assertThatThrownBy(() -> reservePublic(publicRequest)).isInstanceOf(AppointmentOverlapException.class);
+
+        request.setServiceOfferingId(shortId);
+        var saved = appointments.findById(reserveAdmin(request).id()).orElseThrow();
+        assertThat(saved.getStartsAt()).isEqualTo(gap);
+        assertThat(saved.getEndsAt()).isEqualTo(day.atTime(9, 30));
+        assertThat(adminStarts(shortId)).doesNotContain(gap);
+        assertThat(persistedAppointments()).hasSize(3);
+        assertThat(tokenCount()).isZero();
+    }
+
+    @Test
+    void publicAnyStaffCanStillBookTheOtherProfessionalWhenAdminOverlapsTwoPublicSlots() throws Exception {
+        setPublicInterval(30);
+        var day = startsAt.toLocalDate();
+        var offGrid = day.atTime(9, 15);
+        var http = http();
+        var endpoint = "/api/v1/public/businesses/{slug}/appointments";
+        var request = publicRequest(publicFirstEmail, "333333333", offGrid);
+        request.setStaffMemberId("any");
+        http.perform(post(endpoint, businessSlug).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(request)))
+                .andExpect(status().isConflict());
+
+        http.perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(adminRequest(firstCustomerId, staffMemberId, offGrid))))
+                .andExpect(status().isCreated());
+
+        var specific = booking.getPublicAvailability(businessSlug, day, day, serviceOfferingId, staffMemberId);
+        assertThat(specific).extracting(slot -> slot.getStartsAt()).startsWith(day.atTime(10, 0));
+        var anyStaff = booking.getPublicAvailability(businessSlug, day, day, serviceOfferingId, null);
+        assertThat(anyStaff).filteredOn(slot -> slot.getStartsAt().isBefore(day.atTime(10, 0)))
+                .hasSize(2).allSatisfy(slot ->
+                        assertThat(slot.getAvailableStaffMemberIds()).containsExactly(secondStaffMemberId));
+
+        request.setStartsAt(day.atTime(9, 30));
+        http.perform(post(endpoint, businessSlug).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(request)))
+                .andExpect(status().isCreated());
+        assertThat(persistedAppointments()).filteredOn(a -> a.getSource() == AppointmentSource.PUBLIC_BOOKING)
+                .extracting(Appointment::getStaffMemberId).containsExactly(secondStaffMemberId);
+        assertThat(tokenCount()).isOne();
+    }
+
     @Test
     void adminBooking_directServiceCall_ownsTransactionAndCommits() {
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
@@ -230,6 +384,96 @@ class AppointmentConcurrencyPostgresIT {
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
         assertThat(persistedAppointments()).hasSize(1);
         assertThat(tokenCount()).isZero();
+    }
+
+    @Test
+    void adminHttpCreatesQuickCustomerAndDerivesSnapshots() throws Exception {
+        var request = quickCustomerRequest();
+        http().perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.durationMinutes").value(DURATION_MINUTES))
+                .andExpect(jsonPath("$.priceCents").value(PRICE_CENTS))
+                .andExpect(jsonPath("$.source").value("ADMIN"));
+        var customer = customers.findAllByBusinessId(businessId).stream()
+                .filter(candidate -> "quick@example.test".equals(candidate.getEmail())).findFirst().orElseThrow();
+        assertThat(customer.getStatus()).isEqualTo(CustomerStatus.ACTIVE);
+        assertThat(persistedAppointments()).singleElement().satisfies(saved -> {
+            assertThat(saved.getCustomerId()).isEqualTo(customer.getId());
+            assertThat(saved.getStartsAt()).isEqualTo(startsAt);
+            assertThat(saved.getEndsAt()).isEqualTo(startsAt.plusMinutes(DURATION_MINUTES));
+        });
+    }
+
+    @Test
+    void adminHttpRejectsConflictWithoutCreatingQuickCustomer() throws Exception {
+        admin.saveAppointment(firstRequest);
+        http().perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(quickCustomerRequest())))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SLOT_UNAVAILABLE"));
+        assertThat(customerCount("quick@example.test")).isZero();
+        assertThat(persistedAppointments()).hasSize(1);
+    }
+
+    @Test
+    void adminRejectionOfAnUnassignedServiceAndOutsideHoursLeavesNoWrites() throws Exception {
+        var request = quickCustomerRequest();
+        request.setStartsAt(startsAt.withHour(19).atZone(BUSINESS_ZONE).toOffsetDateTime());
+        http().perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(request)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SLOT_UNAVAILABLE"));
+        assignments.deleteAll(assignments.findAllByStaffMemberId(staffMemberId));
+        http().perform(post("/api/v1/appointments").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(quickCustomerRequest())))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STAFF_SERVICE_MISMATCH"));
+        assertThat(customerCount("quick@example.test")).isZero();
+        assertThat(persistedAppointments()).isEmpty();
+    }
+
+    @Test
+    void rollbackOfQuickCustomerBookingRemovesBothWrites() {
+        newTransaction().executeWithoutResult(transaction -> {
+            admin.saveAppointment(quickCustomerRequest());
+            assertThat(customerCount("quick@example.test")).isEqualTo(1);
+            transaction.setRollbackOnly();
+        });
+        assertThat(customerCount("quick@example.test")).isZero();
+        assertThat(persistedAppointments()).isEmpty();
+    }
+
+    @Test
+    void foreignReferencesAreRejectedInTheAuthenticatedBusiness() {
+        long authenticatedBusiness = businessId;
+        long foreignBusiness = jdbc.queryForObject("""
+                INSERT INTO businesses(name,slug,timezone,status,onboarding_status,created_at,updated_at)
+                VALUES ('Foreign',?,'UTC','ACTIVE','READY',now(),now()) RETURNING id
+                """, Long.class, UUID.randomUUID().toString());
+        jdbc.update("UPDATE customers SET business_id = ? WHERE id = ?", foreignBusiness, firstCustomerId);
+        assertThatThrownBy(() -> admin.saveAppointment(firstRequest))
+                .isInstanceOf(com.turnero.api.exception.ResourceNotFoundException.class);
+        jdbc.update("UPDATE customers SET business_id = ? WHERE id = ?", authenticatedBusiness, firstCustomerId);
+        jdbc.update("UPDATE service_offerings SET business_id = ? WHERE id = ?", foreignBusiness, serviceOfferingId);
+        assertThatThrownBy(() -> admin.saveAppointment(firstRequest))
+                .isInstanceOf(com.turnero.api.exception.ResourceNotFoundException.class);
+        jdbc.update("UPDATE service_offerings SET business_id = ? WHERE id = ?", authenticatedBusiness, serviceOfferingId);
+        jdbc.update("UPDATE staff_members SET business_id = ? WHERE id = ?", foreignBusiness, staffMemberId);
+        assertThatThrownBy(() -> admin.saveAppointment(firstRequest))
+                .isInstanceOf(com.turnero.api.exception.ResourceNotFoundException.class);
+        assertThat(persistedAppointments()).isEmpty();
+    }
+
+    private AppointmentRequestDto quickCustomerRequest() {
+        var request = adminRequest(null);
+        request.setCustomer(CustomerRequestDto.builder().name("Cliente rápido")
+                .phoneNumber("1112345678").email("quick@example.test").build());
+        return request;
+    }
+
+    private MockMvc http() {
+        return MockMvcBuilders.standaloneSetup(controller, publicController)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(json)).build();
     }
 
     @ParameterizedTest
@@ -334,13 +578,14 @@ class AppointmentConcurrencyPostgresIT {
     }
 
     @ParameterizedTest
-    @CsvSource({"false,0", "false,15", "true,0", "true,15"})
-    void concurrentMixedBookings_shareStaffLockAndOnlyFirstCommits(boolean publicFirst, int offsetMinutes) throws Exception {
-        preparePublicBooking(false);
-        AppointmentRequestDto adminRequest = adminRequest(firstCustomerId, staffMemberId,
-                publicFirst ? startsAt.plusMinutes(offsetMinutes) : startsAt);
-        var publicRequest = publicRequest(publicFirstEmail, "333333333",
-                publicFirst ? startsAt : startsAt.plusMinutes(offsetMinutes));
+    @CsvSource({"false,15,0,0", "false,15,0,15", "true,15,0,0", "true,15,15,0",
+            "false,30,15,0", "true,30,15,0"})
+    void concurrentMixedBookings_shareStaffLockAndOnlyFirstCommits(boolean publicFirst, int interval,
+            int adminOffset, int publicOffset) throws Exception {
+        setPublicInterval(interval);
+        var adminStart = startsAt.plusMinutes(adminOffset);
+        var adminRequest = adminRequest(firstCustomerId, staffMemberId, adminStart);
+        var publicRequest = publicRequest(publicFirstEmail, "333333333", startsAt.plusMinutes(publicOffset));
         Supplier<Booking> first = publicFirst ? () -> reservePublic(publicRequest) : () -> reserveAdmin(adminRequest);
         Supplier<Booking> second = publicFirst ? () -> reserveAdmin(adminRequest) : () -> reservePublic(publicRequest);
         Race result = contend(first, second, false, true);
@@ -348,7 +593,7 @@ class AppointmentConcurrencyPostgresIT {
             assertPublicWinner(result.first(), AppointmentStatus.CONFIRMED);
             assertThat(customers.findAllByBusinessId(businessId)).hasSize(3);
         } else {
-            assertSingleAppointment(result.first(), firstCustomerId, AppointmentSource.ADMIN, startsAt,
+            assertSingleAppointment(result.first(), firstCustomerId, AppointmentSource.ADMIN, adminStart,
                     AppointmentStatus.CONFIRMED);
             assertThat(tokenCount()).isZero();
             assertThat(customerCount(publicFirstEmail)).isZero();
@@ -644,10 +889,10 @@ class AppointmentConcurrencyPostgresIT {
         assertThat(saved.getStaffMemberId()).isEqualTo(expected.getStaffMemberId());
         assertThat(saved.getCustomerId()).isEqualTo(expected.getCustomerId());
         assertThat(saved.getServiceOfferingId()).isEqualTo(expected.getServiceOfferingId());
-        assertThat(saved.getStartsAt()).isEqualTo(expected.getStartsAt());
-        assertThat(saved.getEndsAt()).isEqualTo(expected.getEndsAt());
-        assertThat(saved.getDurationMinutes()).isEqualTo(expected.getDurationMinutes());
-        assertThat(saved.getPriceCents()).isEqualTo(expected.getPriceCents());
+        assertThat(saved.getStartsAt()).isEqualTo(expected.getStartsAt().toLocalDateTime());
+        assertThat(saved.getEndsAt()).isEqualTo(expected.getStartsAt().toLocalDateTime().plusMinutes(DURATION_MINUTES));
+        assertThat(saved.getDurationMinutes()).isEqualTo(DURATION_MINUTES);
+        assertThat(saved.getPriceCents()).isEqualTo(PRICE_CENTS);
         assertThat(saved.getStatus()).isEqualTo(expected.getStatus());
         assertThat(saved.getSource()).isEqualTo(AppointmentSource.ADMIN);
     }

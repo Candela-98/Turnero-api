@@ -9,12 +9,10 @@ Validación manual informada por el usuario al cierre del 19/11/2026
 - Perfil público verificado.
 - Servicios verificados.
 - Disponibilidad verificada.
-- Recorrido interactivo con Google real pendiente, incluida la reserva invitada seguida del login
-  y la comprobación manual del mismo customer_id con user_id vinculado.
+- Recorrido interactivo con Google real pendiente.
 
-El vínculo por email verificado se describe en [la decisión de TURN-120](customer-google-session.md).
-Una ficha histórica puede contener un email ingresado por un tercero. La vinculación automática
-asume correcto ese contacto cuando existe una única coincidencia con el email verificado de Google.
+La [regla de TURN-120](customer-google-session.md) exige confirmación del negocio ante una
+coincidencia histórica sin vínculo estable. El correo y el teléfono no acreditan titularidad.
 
 ## Levantar el worktree
 
@@ -183,7 +181,7 @@ Este procedimiento ejercita Google real y las cookies del backend. La integraci�
 del frontend requiere su propia verificación. El botón permite probar las rutas nuevas aunque
 la allowlist del BFF todavía no las incluya.
 
-## Caso 1. Reservar como invitada y vincular la misma ficha
+## Caso 1. Reserva invitada y rechazo de la vinculación por correo
 
 Hacer este caso antes de pulsar Google. Usar el email de la cuenta real y un teléfono de QA que
 no coincida con otras fichas del negocio. En Console, consultar servicio y disponibilidad.
@@ -235,15 +233,23 @@ Seleccionar el destino y pulsar Google en la página, eligiendo esa cuenta.
 turn120.target = { kind: "customer", slug: turn120.slugA };
 ~~~
 
-Esperar 200 con customer.id igual a customer_a. Comprobar recuperación.
+Esperar 409 CUSTOMER_IDENTITY_CONFLICT sin datos personales ni Set-Cookie. Con el navegador
+sin sesión previa, turn120.me(turn120.slugA) debe responder 401. Repetir las consultas.
+user_id sigue NULL y los datos de la ficha y la reserva no cambian. El negocio debe
+confirmar la titularidad antes de cualquier vinculación.
 
-~~~javascript
-await turn120.me(turn120.slugA);
+### Alta nueva y recuperación estable
+
+Para el resto de la guía usar otra cuenta Google sin coincidencias en A ni B.
+Seleccionar A y pulsar Google. Esperar 200 y registrar el nuevo customer.id.
+
+~~~sql
+\prompt 'customer.id nuevo: ' customer_a
+SELECT id, user_id, status FROM customers WHERE id = :customer_a;
 ~~~
 
-Repetir las consultas anteriores. user_id debe estar informado. El ID, nombre, estado, timestamps
-y customer_id de la reserva deben conservarse. La cookie de esta QA es turn120_customer_session,
-HttpOnly, Path=/, Secure=false para HTTP local.
+Comprobar que user_id tiene valor, que auth/me recupera ese ID y que la cookie
+turn120_customer_session tiene HttpOnly, Path=/ y Secure=false para HTTP local.
 
 Para comprobar archivo y bloqueo en la base desechable, actualizar esa ficha, volver a pulsar
 Google y repetir auth/me. Ambos deben recuperar el mismo ID y conservar flags.

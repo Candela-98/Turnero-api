@@ -101,8 +101,8 @@ class StaffStatusPostgresIT {
     }
     Object reserve(boolean isPublic) {
         if (!isPublic) return admin.saveAppointment(AppointmentRequestDto.builder().staffMemberId(member.getId()).customerId(customerId)
-                .serviceOfferingId(serviceId).startsAt(start).endsAt(start.plusMinutes(30)).durationMinutes(30).priceCents(2000)
-                .status(AppointmentStatus.CONFIRMED).source(AppointmentSource.ADMIN).build());
+                .serviceOfferingId(serviceId).startsAt(start.atOffset(java.time.ZoneOffset.UTC))
+                .status(AppointmentStatus.CONFIRMED).build());
         var request = new PublicAppointmentRequestDto();
         request.setServiceOfferingId(serviceId); request.setStaffMemberId(member.getId().toString()); request.setStartsAt(start);
         var customer = new PublicAppointmentCustomerRequestDto(); customer.setName("Cliente"); customer.setEmail("reserve@example.com"); customer.setPhoneNumber("123456789");
@@ -172,7 +172,7 @@ class StaffStatusPostgresIT {
     }
     @ParameterizedTest @ValueSource(booleans={false,true})
     void deactivationWinsBeforeConcurrentReservation(boolean isPublic) throws Exception {
-        race(() -> { members.deleteStaffMember(member.getId()); return null; }, () -> reserve(isPublic), isPublic ? ForbiddenException.class : InvalidStateTransitionException.class);
+        race(() -> { members.deleteStaffMember(member.getId()); return null; }, () -> reserve(isPublic), isPublic ? ForbiddenException.class : com.turnero.api.exception.AppointmentOverlapException.class);
         assertThat(appointments.findByStaffMemberIdAndBusinessId(member.getId(),business.getId())).isEmpty();
         assertThat(members.findStaffMember(member.getId()).getStatus()).isEqualTo(StaffMemberStatus.INACTIVE);
     }

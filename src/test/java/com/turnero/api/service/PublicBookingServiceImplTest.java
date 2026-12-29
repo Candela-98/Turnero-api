@@ -60,7 +60,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -196,8 +195,8 @@ class PublicBookingServiceImplTest {
                 .willReturn(Optional.of(staff(staffMemberId, "John Doe", StaffMemberStatus.ACTIVE)));
         given(staffServiceOfferingRepository.findAllByStaffMemberId(staffMemberId))
                 .willReturn(List.of(relation(staffMemberId, serviceOfferingId)));
-        given(availabilityService.getAvailableSlotsForBusiness(
-                BUSINESS_ID, from, to, serviceOfferingId, staffMemberId, null))
+        given(availabilityService.getPublicSlots(
+                BUSINESS_ID, from, to, serviceOfferingId, staffMemberId))
                 .willReturn(List.of(slot(startsAt, endsAt)));
 
         List<PublicAvailabilitySlotResponseDto> response = publicBookingService.getPublicAvailability(
@@ -208,8 +207,8 @@ class PublicBookingServiceImplTest {
         assertThat(response.getFirst().getEndsAt()).isEqualTo(endsAt);
         assertThat(response.getFirst().getAvailableStaffMemberIds()).containsExactly(staffMemberId);
 
-        verify(availabilityService).getAvailableSlotsForBusiness(
-                BUSINESS_ID, from, to, serviceOfferingId, staffMemberId, null);
+        verify(availabilityService).getPublicSlots(
+                BUSINESS_ID, from, to, serviceOfferingId, staffMemberId);
     }
 
     @Test
@@ -239,11 +238,11 @@ class PublicBookingServiceImplTest {
                 .willReturn(List.of(
                         staff(firstStaffId, "John Doe", StaffMemberStatus.ACTIVE),
                         staff(secondStaffId, "Jane Doe", StaffMemberStatus.ACTIVE)));
-        given(availabilityService.getAvailableSlotsForBusiness(
-                BUSINESS_ID, from, to, serviceOfferingId, firstStaffId, null))
+        given(availabilityService.getPublicSlots(
+                BUSINESS_ID, from, to, serviceOfferingId, firstStaffId))
                 .willReturn(List.of(slot(sharedStart, sharedEnd), slot(secondStart, secondEnd)));
-        given(availabilityService.getAvailableSlotsForBusiness(
-                BUSINESS_ID, from, to, serviceOfferingId, secondStaffId, null))
+        given(availabilityService.getPublicSlots(
+                BUSINESS_ID, from, to, serviceOfferingId, secondStaffId))
                 .willReturn(List.of(slot(sharedStart, sharedEnd)));
 
         List<PublicAvailabilitySlotResponseDto> response = publicBookingService.getPublicAvailability(
@@ -257,12 +256,12 @@ class PublicBookingServiceImplTest {
         assertThat(response.get(1).getEndsAt()).isEqualTo(secondEnd);
         assertThat(response.get(1).getAvailableStaffMemberIds()).containsExactly(firstStaffId);
 
-        verify(availabilityService).getAvailableSlotsForBusiness(
-                BUSINESS_ID, from, to, serviceOfferingId, firstStaffId, null);
-        verify(availabilityService).getAvailableSlotsForBusiness(
-                BUSINESS_ID, from, to, serviceOfferingId, secondStaffId, null);
-        verify(availabilityService, never()).getAvailableSlotsForBusiness(
-                eq(BUSINESS_ID), eq(from), eq(to), eq(serviceOfferingId), eq(inactiveStaffId), isNull());
+        verify(availabilityService).getPublicSlots(
+                BUSINESS_ID, from, to, serviceOfferingId, firstStaffId);
+        verify(availabilityService).getPublicSlots(
+                BUSINESS_ID, from, to, serviceOfferingId, secondStaffId);
+        verify(availabilityService, never()).getPublicSlots(
+                eq(BUSINESS_ID), eq(from), eq(to), eq(serviceOfferingId), eq(inactiveStaffId));
     }
 
     @Test
@@ -286,9 +285,8 @@ class PublicBookingServiceImplTest {
                 org.mockito.ArgumentMatchers.anyList(),
                 eq(BUSINESS_ID),
                 eq(StaffMemberStatus.ACTIVE));
-        verify(availabilityService, never()).getAvailableSlotsForBusiness(
-                eq(BUSINESS_ID), eq(from), eq(from), eq(serviceOfferingId), org.mockito.ArgumentMatchers.any(),
-                isNull());
+        verify(availabilityService, never()).getPublicSlots(
+                eq(BUSINESS_ID), eq(from), eq(from), eq(serviceOfferingId), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -309,8 +307,8 @@ class PublicBookingServiceImplTest {
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessage("Staff member does not offer this service.");
 
-        verify(availabilityService, never()).getAvailableSlotsForBusiness(
-                eq(BUSINESS_ID), eq(from), eq(from), eq(serviceOfferingId), eq(staffMemberId), isNull());
+        verify(availabilityService, never()).getPublicSlots(
+                eq(BUSINESS_ID), eq(from), eq(from), eq(serviceOfferingId), eq(staffMemberId));
     }
 
     @Test
@@ -340,8 +338,8 @@ class PublicBookingServiceImplTest {
                     .willReturn(Optional.of(staff(staffMemberId, "John Doe", StaffMemberStatus.ACTIVE)));
             given(staffServiceOfferingRepository.findAllByStaffMemberId(staffMemberId))
                     .willReturn(List.of(relation(staffMemberId, serviceOfferingId)));
-            given(availabilityService.getAvailableSlotsForBusiness(
-                    BUSINESS_ID, from, from, serviceOfferingId, staffMemberId, null))
+            given(availabilityService.getPublicSlots(
+                    BUSINESS_ID, from, from, serviceOfferingId, staffMemberId))
                     .willReturn(List.of(
                             slot(tooSoonStartsAt, tooSoonEndsAt),
                             slot(boundary, boundaryEndsAt)));
@@ -432,8 +430,8 @@ class PublicBookingServiceImplTest {
                     .isInstanceOf(ResponseStatusException.class)
                     .hasMessageContaining("Requested dates are outside the public booking window");
 
-            verify(availabilityService, never()).getAvailableSlotsForBusiness(
-                    eq(BUSINESS_ID), eq(yesterday), eq(yesterday), eq(serviceOfferingId), eq(staffMemberId), isNull());
+            verify(availabilityService, never()).getPublicSlots(
+                    eq(BUSINESS_ID), eq(yesterday), eq(yesterday), eq(serviceOfferingId), eq(staffMemberId));
         }
     }
 
@@ -460,9 +458,9 @@ class PublicBookingServiceImplTest {
                     .isInstanceOf(ResponseStatusException.class)
                     .hasMessageContaining("Requested dates are outside the public booking window");
 
-            verify(availabilityService, never()).getAvailableSlotsForBusiness(
+            verify(availabilityService, never()).getPublicSlots(
                     eq(BUSINESS_ID), eq(dayAfterLastAllowedDate), eq(dayAfterLastAllowedDate),
-                    eq(serviceOfferingId), eq(staffMemberId), isNull());
+                    eq(serviceOfferingId), eq(staffMemberId));
         }
     }
 
@@ -488,8 +486,8 @@ class PublicBookingServiceImplTest {
                 .willReturn(Optional.of(staff(staffMemberId, "John Doe", StaffMemberStatus.ACTIVE)));
         given(staffServiceOfferingRepository.findAllByServiceOfferingId(serviceOfferingId))
                 .willReturn(List.of(relation(staffMemberId, serviceOfferingId)));
-        given(availabilityService.getAvailableSlotsForBusiness(
-                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, staffMemberId, null))
+        given(availabilityService.getPublicSlots(
+                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, staffMemberId))
                 .willReturn(List.of(slot(startsAt, startsAt.plusMinutes(45))));
         given(staffMemberRepository.findByIdAndBusinessIdForUpdate(staffMemberId, BUSINESS_ID))
                 .willReturn(Optional.of(staff(staffMemberId, "John Doe", StaffMemberStatus.ACTIVE)));
@@ -523,8 +521,8 @@ class PublicBookingServiceImplTest {
         verify(staffMemberRepository).findByIdAndBusinessIdForUpdate(staffMemberId, BUSINESS_ID);
         verify(customerService).findOrCreateCustomerForBusiness(
                 BUSINESS_ID, "Candela", "candela@email.com", "1123456789");
-        verify(availabilityService, Mockito.times(2)).getAvailableSlotsForBusiness(
-                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, staffMemberId, null);
+        verify(availabilityService, Mockito.times(2)).getPublicSlots(
+                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, staffMemberId);
     }
 
     @Test
@@ -546,8 +544,8 @@ class PublicBookingServiceImplTest {
                 .willReturn(List.of(
                         staff(firstStaffId, "John Doe", StaffMemberStatus.INACTIVE),
                         staff(secondStaffId, "Jane Doe", StaffMemberStatus.ACTIVE)));
-        given(availabilityService.getAvailableSlotsForBusiness(
-                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, secondStaffId, null))
+        given(availabilityService.getPublicSlots(
+                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, secondStaffId))
                 .willReturn(List.of(slot(startsAt, startsAt.plusMinutes(30))));
         given(staffMemberRepository.findByIdAndBusinessIdForUpdate(secondStaffId, BUSINESS_ID))
                 .willReturn(Optional.of(staff(secondStaffId, "Jane Doe", StaffMemberStatus.ACTIVE)));
@@ -637,8 +635,8 @@ class PublicBookingServiceImplTest {
                 .willReturn(Optional.of(staff(staffMemberId, "John Doe", StaffMemberStatus.ACTIVE)));
         given(staffServiceOfferingRepository.findAllByServiceOfferingId(serviceOfferingId))
                 .willReturn(List.of(relation(staffMemberId, serviceOfferingId)));
-        given(availabilityService.getAvailableSlotsForBusiness(
-                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, staffMemberId, null))
+        given(availabilityService.getPublicSlots(
+                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, staffMemberId))
                 .willReturn(List.of());
 
         assertThatThrownBy(() -> publicBookingService.createPublicAppointment(BUSINESS_SLUG,
@@ -688,8 +686,8 @@ class PublicBookingServiceImplTest {
                 .willReturn(Optional.of(staff(staffMemberId, "John Doe", StaffMemberStatus.ACTIVE)));
         given(staffServiceOfferingRepository.findAllByStaffMemberId(staffMemberId))
                 .willReturn(List.of(relation(staffMemberId, serviceOfferingId)));
-        given(availabilityService.getAvailableSlotsForBusiness(
-                BUSINESS_ID, requestedDate, requestedDate, serviceOfferingId, staffMemberId, null))
+        given(availabilityService.getPublicSlots(
+                BUSINESS_ID, requestedDate, requestedDate, serviceOfferingId, staffMemberId))
                 .willReturn(List.of(slot(startsAt, endsAt)));
     }
 
@@ -709,8 +707,8 @@ class PublicBookingServiceImplTest {
                 .willReturn(Optional.of(staff(staffMemberId, "John Doe", StaffMemberStatus.ACTIVE)));
         given(staffServiceOfferingRepository.findAllByServiceOfferingId(serviceOfferingId))
                 .willReturn(List.of(relation(staffMemberId, serviceOfferingId)));
-        given(availabilityService.getAvailableSlotsForBusiness(
-                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, staffMemberId, null))
+        given(availabilityService.getPublicSlots(
+                BUSINESS_ID, appointmentDate, appointmentDate, serviceOfferingId, staffMemberId))
                 .willReturn(List.of(slot(startsAt, startsAt.plusMinutes(30))));
         given(staffMemberRepository.findByIdAndBusinessIdForUpdate(staffMemberId, BUSINESS_ID))
                 .willReturn(Optional.of(staff(staffMemberId, "John Doe", StaffMemberStatus.ACTIVE)));
