@@ -1,6 +1,7 @@
 package com.turnero.api.integration;
 
 import com.turnero.api.model.UserSession;
+import com.turnero.api.model.enums.SessionScope;
 import com.turnero.api.repository.UserSessionRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -71,6 +72,7 @@ class JdbcSensitiveLoggingPostgresIT {
 
     private UserSession session(Long userId, String hash, LocalDateTime now) {
         return UserSession.builder()
+                .scope(SessionScope.ADMIN)
                 .userId(userId)
                 .sessionTokenHash(hash)
                 .createdAt(now)
