@@ -404,10 +404,10 @@ Modificar datos de un appointment existente.
 ### Flujo principal
 
 1. Owner abre turno.
-2. Owner modifica cliente, servicio, profesional, horario, estado o notas.
+2. Owner modifica cliente, servicio, profesional, horario o notas. En un turno cerrado solo puede editar notas.
 3. Backend valida referencias.
-4. Backend recalcula `ends_at`, `duration_minutes` y `price_cents` si cambia servicio.
-5. Backend valida solapamiento excluyendo el mismo appointment.
+4. Backend recalcula `ends_at`, `duration_minutes` y `price_cents` si cambia el servicio, el profesional o la hora de inicio.
+5. Al reprogramar, el backend valida la disponibilidad administrativa excluyendo el turno actual.
 6. Backend guarda cambios.
 
 ### Reglas
@@ -415,7 +415,7 @@ Modificar datos de un appointment existente.
 - `created_at` no cambia.
 - `updated_at` se actualiza.
 - Si cambia servicio, el nuevo `price_cents` debe reflejar el precio actual del servicio.
-- Cancelar turno usa `status = CANCELLED` y puede guardar `cancellation_reason`.
+- El cambio de estado y la cancelación se gestionan por separado.
 
 ### Errores esperados
 

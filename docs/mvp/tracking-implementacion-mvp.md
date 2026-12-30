@@ -397,3 +397,7 @@ Implementación local en `feature/TURN-98-service-removal`, basada en TURN-96. Q
 ## TURN-105 — Alta administrativa de turnos
 
 El alta recibe cliente existente o rápido y un horario con offset. El backend valida el negocio, la asignación y la disponibilidad bajo el bloqueo del profesional. Persiste duración, precio, fin y origen calculados. El cliente rápido se guarda en la misma transacción. El script local usa el contrato de alta actualizado.
+
+## TURN-109 — Edición administrativa de turnos
+
+PATCH valida las referencias del negocio dentro de la transacción. La reprogramación comparte las reglas de alta, bloquea al profesional de destino, excluye el turno actual y recalcula precio, duración y fin. Cambiar notas o cliente mantiene los valores del turno. Las pruebas cubren el contrato HTTP, el aislamiento por negocio, el rollback ante conflictos y la competencia entre alta y edición en PostgreSQL. Integrar antes del frontend de TURN-74.

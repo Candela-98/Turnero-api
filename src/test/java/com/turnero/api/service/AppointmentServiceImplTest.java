@@ -25,6 +25,14 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import com.turnero.api.dto.AvailabilitySlotResponseDto;
+import com.turnero.api.model.Business;
+import com.turnero.api.model.Customer;
+import com.turnero.api.model.enums.CustomerStatus;
+import com.turnero.api.model.enums.ServiceOfferingStatus;
+import com.turnero.api.repository.BusinessRepository;
+import com.turnero.api.repository.StaffServiceOfferingRepository;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -62,16 +70,9 @@ class AppointmentServiceImplTest {
                         .businessId(call.getArgument(1)).status(com.turnero.api.model.enums.StaffMemberStatus.ACTIVE).build()));
     }
 
-    private AppointmentUpdateRequestDto getUpdateRequestDto(){
-        return AppointmentUpdateRequestDto.builder()
-                .customerId(1L)
-                .serviceOfferingId(2L)
-                .staffMemberId(3L)
-                .startsAt(LocalDateTime.of(2026, 5, 15, 10, 0))
-                .customerNotes("Notes")
-                .internalNotes("VIP customer")
-                .build();
-    }
+    @Mock BusinessRepository businesses;
+    @Mock StaffServiceOfferingRepository assignments;
+    @Mock AvailabilityService availability;
 
     @Test
     void saveAppointmentRejectsTerminalInitialStatusBeforeWriting() {
@@ -139,184 +140,77 @@ class AppointmentServiceImplTest {
         verify(appointmentRepository).findByIdAndBusinessId(id, businessId);
     }
 
-    @Test
-    void updateAppointment_shouldUpdateAndSave() {
-        Long id = 1L;
-        Long businessId = 1L;
+    private Appointment editableAppointment() {
+        var start = LocalDateTime.now(ZoneOffset.UTC).plusDays(2).withHour(10).withMinute(0).withSecond(0).withNano(0);
+        var current = Appointment.builder().id(5L).businessId(1L).customerId(1L)
+                .serviceOfferingId(2L).staffMemberId(3L).status(AppointmentStatus.PENDING)
+                .startsAt(start).endsAt(start.plusMinutes(30)).durationMinutes(30).priceCents(10000)
+                .customerNotes("Original").createdAt(start.minusDays(3)).updatedAt(start.minusDays(3)).build();
+        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(1L);
+        when(appointmentRepository.findByIdAndBusinessIdForUpdate(5L, 1L)).thenReturn(Optional.of(current));
+        when(businesses.findById(1L)).thenReturn(Optional.of(Business.builder().timezone("UTC").build()));
+        return current;
+    }
 
-        LocalDateTime originalCreatedAt = LocalDateTime.now().minusDays(1);
-        LocalDateTime originalUpdatedAt = LocalDateTime.now().minusDays(1);
-
-        Appointment current = Appointment.builder()
-                .id(id)
-                .businessId(businessId)
-                .customerId(1L)
-                .serviceOfferingId(2L)
-                .staffMemberId(3L)
-                .startsAt(LocalDateTime.of(2026, 2, 15, 9, 0))
-                .durationMinutes(30)
-                .priceCents(10000)
-                .createdAt(originalCreatedAt)
-                .updatedAt(originalUpdatedAt)
-                .build();
-
-        AppointmentUpdateRequestDto request = getUpdateRequestDto();
-        request.setCustomerId(10L);
-        request.setStaffMemberId(30L);
-        request.setStartsAt(LocalDateTime.of(2026, 2, 15, 10, 0));
-
-        AppointmentResponseDto response = AppointmentResponseDto.builder()
-                .id(id)
-                .build();
-
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
-        when(appointmentRepository.findByIdAndBusinessId(id, businessId)).thenReturn(Optional.of(current));
-        when(customerRepository.existsByIdAndBusinessId(10L, businessId)).thenReturn(true);
-        when(staffMemberRepository.existsByIdAndBusinessId(30L, businessId)).thenReturn(true);
-        when(appointmentRepository.findByStaffMemberIdAndBusinessId(30L, businessId)).thenReturn(List.of());
-        when(appointmentRepository.save(current)).thenReturn(current);
-        when(appointmentMapper.toResponseDto(current)).thenReturn(response);
-
-        appointmentService.updateAppointment(id, request);
-
-        verify(appointmentRepository).save(current);
-
-        assertEquals(10L, current.getCustomerId());
-        assertEquals(30L, current.getStaffMemberId());
-        assertEquals(originalCreatedAt, current.getCreatedAt());
-        assertTrue(current.getUpdatedAt().isAfter(originalUpdatedAt));
+    private void assignedService(long staffId, long serviceId) {
+        var service = ServiceOffering.builder().id(serviceId).businessId(1L)
+                .durationMinutes(60).priceCents(25000).status(ServiceOfferingStatus.ACTIVE).build();
+        when(servOfferingRepository.findForShare(serviceId, 1L)).thenReturn(Optional.of(service));
+        when(assignments.existsByStaffMemberIdAndServiceOfferingId(staffId, serviceId)).thenReturn(true);
     }
 
     @Test
-    void updateAppointment_whenAppointmentOverlap_throwsException() {
-        Long id = 1L;
-        Long businessId = 1L;
+    void sameSlotAndNewCustomerKeepSnapshotsAndUnspecifiedNotes() {
+        var current = editableAppointment();
+        var originalCreated = current.getCreatedAt();
+        when(customerRepository.findByIdAndBusinessIdForUpdate(10L, 1L))
+                .thenReturn(Optional.of(Customer.builder().id(10L).status(CustomerStatus.ACTIVE).build()));
+        appointmentService.updateAppointment(5L, AppointmentUpdateRequestDto.builder().customerId(10L)
+                .startsAt(current.getStartsAt().atOffset(ZoneOffset.UTC)).internalNotes("New").build());
+        assertEquals(10L, current.getCustomerId());
+        assertEquals(10000, current.getPriceCents());
+        assertEquals("Original", current.getCustomerNotes());
+        assertEquals("New", current.getInternalNotes());
+        assertEquals(originalCreated, current.getCreatedAt());
+        assertTrue(current.getUpdatedAt().isAfter(originalCreated));
+        verifyNoInteractions(availability, servOfferingRepository);
+        verify(appointmentRepository).save(current);
+    }
 
-        Appointment currentAppointment = Appointment.builder()
-                .id(id)
-                .businessId(businessId)
-                .customerId(1L)
-                .serviceOfferingId(2L)
-                .staffMemberId(3L)
-                .startsAt(LocalDateTime.of(2026, 2, 15, 9, 0))
-                .durationMinutes(30)
-                .build();
+    @Test
+    void changeServiceExcludesCurrentAppointmentAndRecalculatesSnapshots() {
+        var current = editableAppointment();
+        assignedService(3L, 20L);
+        var start = current.getStartsAt();
+        var date = start.toLocalDate();
+        when(availability.getAdminSlots(1L, date, date, 20L, 3L, 5L)).thenReturn(List.of(
+                AvailabilitySlotResponseDto.builder().available(true).startsAt(start).endsAt(start.plusHours(1)).build()));
+        appointmentService.updateAppointment(5L, AppointmentUpdateRequestDto.builder().serviceOfferingId(20L).build());
+        assertEquals(20L, current.getServiceOfferingId());
+        assertEquals(60, current.getDurationMinutes());
+        assertEquals(25000, current.getPriceCents());
+        assertEquals(start.plusHours(1), current.getEndsAt());
+        verify(appointmentRepository).save(current);
+    }
 
-        Appointment overlappingAppointment = Appointment.builder()
-                .id(2L)
-                .staffMemberId(3L)
-                .startsAt(LocalDateTime.of(2026, 2, 15, 10, 0))
-                .durationMinutes(60)
-                .build();
-
-        AppointmentUpdateRequestDto request = getUpdateRequestDto();
-        request.setStartsAt(LocalDateTime.of(2026, 2, 15, 10, 30));
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
-        when(appointmentRepository.findByIdAndBusinessId(id, businessId)).thenReturn(Optional.of(currentAppointment));
-        when(customerRepository.existsByIdAndBusinessId(1L, businessId)).thenReturn(true);
-        when(staffMemberRepository.existsByIdAndBusinessId(3L, businessId)).thenReturn(true);
-        when(appointmentRepository.findByStaffMemberIdAndBusinessId(3L, businessId)).thenReturn(List.of(currentAppointment, overlappingAppointment));
-
-        assertThrows(AppointmentOverlapException.class, () -> appointmentService.updateAppointment(id, request));
+    @Test
+    void conflictLeavesAllFieldsIntact() {
+        var current = editableAppointment();
+        assignedService(4L, 2L);
+        var request = AppointmentUpdateRequestDto.builder().staffMemberId(4L).internalNotes("Rejected").build();
+        assertThrows(AppointmentOverlapException.class, () -> appointmentService.updateAppointment(5L, request));
+        assertEquals(3L, current.getStaffMemberId());
+        assertNull(current.getInternalNotes());
         verify(appointmentRepository, never()).save(any());
     }
 
     @Test
-    void updateAppointment_shouldNotDetectOverlapWithSameAppointment() {
-        // Given
-        Long id = 1L;
-        Long businessId = 1L;
-
-        Appointment existingAppointment = Appointment.builder()
-                .id(id)
-                .businessId(businessId)
-                .staffMemberId(1L)
-                .customerId(1L)
-                .serviceOfferingId(2L)
-                .startsAt(LocalDateTime.of(2026, 5, 15, 10, 0))
-                .durationMinutes(30)
-                .createdAt(LocalDateTime.now().minusDays(1))
-                .updatedAt(LocalDateTime.now().minusDays(1))
-                .build();
-
-        AppointmentUpdateRequestDto request = getUpdateRequestDto();
-        request.setCustomerId(1L);
-        request.setServiceOfferingId(2L);
-        request.setStaffMemberId(1L);
-
-        // When + then
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
-        when(appointmentRepository.findByIdAndBusinessId(id, businessId)).thenReturn(Optional.of(existingAppointment));
-        when(customerRepository.existsByIdAndBusinessId(1L, businessId)).thenReturn(true);
-        when(staffMemberRepository.existsByIdAndBusinessId(1L, businessId)).thenReturn(true);
-        when(appointmentRepository.findByStaffMemberIdAndBusinessId(1L, businessId)).thenReturn(List.of(existingAppointment));
-        when(appointmentRepository.save(existingAppointment)).thenReturn(existingAppointment);
-        when(appointmentMapper.toResponseDto(existingAppointment)).thenReturn(AppointmentResponseDto.builder().id(id).build());
-
-        appointmentService.updateAppointment(id, request);
-        verify(appointmentRepository).save(existingAppointment);
-    }
-
-    @Test
-    void updateAppointment_whenServiceChanges_shouldRecalculateSnapshots() {
-        Long id = 1L;
-        Long businessId = 1L;
-
-        LocalDateTime startsAt = LocalDateTime.of(2026, 5, 15, 10, 0);
-        LocalDateTime originalCreatedAt = LocalDateTime.now().minusDays(1);
-        LocalDateTime originalUpdatedAt = LocalDateTime.now().minusDays(1);
-
-        Appointment existingAppointment = Appointment.builder()
-                .id(id)
-                .businessId(businessId)
-                .customerId(1L)
-                .serviceOfferingId(2L)
-                .staffMemberId(3L)
-                .startsAt(startsAt)
-                .endsAt(startsAt.plusMinutes(30))
-                .durationMinutes(30)
-                .priceCents(10000)
-                .createdAt(originalCreatedAt)
-                .updatedAt(originalUpdatedAt)
-                .build();
-
-        AppointmentUpdateRequestDto request = AppointmentUpdateRequestDto.builder()
-                .serviceOfferingId(20L)
-                .build();
-
-        ServiceOffering newService = ServiceOffering.builder()
-                .id(20L)
-                .businessId(businessId)
-                .durationMinutes(60)
-                .priceCents(25000)
-                .build();
-
-        AppointmentResponseDto responseDto = AppointmentResponseDto.builder()
-                .id(id)
-                .serviceOfferingId(20L)
-                .durationMinutes(60)
-                .priceCents(25000)
-                .startsAt(startsAt)
-                .endsAt(startsAt.plusMinutes(60))
-                .build();
-
-        when(currentBusinessContext.getCurrentBusinessId()).thenReturn(businessId);
-        when(appointmentRepository.findByIdAndBusinessId(id, businessId)).thenReturn(Optional.of(existingAppointment));
-        when(servOfferingRepository.findByIdAndBusinessId(20L, businessId)).thenReturn(Optional.of(newService));
-        when(appointmentRepository.findByStaffMemberIdAndBusinessId(3L, businessId)).thenReturn(List.of());
-        when(appointmentRepository.save(existingAppointment)).thenReturn(existingAppointment);
-        when(appointmentMapper.toResponseDto(existingAppointment)).thenReturn(responseDto);
-
-        AppointmentResponseDto result = appointmentService.updateAppointment(id, request);
-        assertNotNull(result);
-        assertEquals(20L, existingAppointment.getServiceOfferingId());
-        assertEquals(60, existingAppointment.getDurationMinutes());
-        assertEquals(25000, existingAppointment.getPriceCents());
-        assertEquals(startsAt.plusMinutes(60), existingAppointment.getEndsAt());
-        assertEquals(originalCreatedAt, existingAppointment.getCreatedAt());
-        assertTrue(existingAppointment.getUpdatedAt().isAfter(originalUpdatedAt));
-
-        verify(appointmentRepository).save(existingAppointment);
+    void closedAppointmentsOnlyAllowNoteChanges() {
+        var current = editableAppointment();
+        current.setStatus(AppointmentStatus.CANCELLED);
+        assertThrows(InvalidStateTransitionException.class, () -> appointmentService.updateAppointment(5L,
+                AppointmentUpdateRequestDto.builder().customerId(10L).build()));
+        verifyNoInteractions(availability, customerRepository);
     }
 
     @Test

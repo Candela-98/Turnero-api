@@ -12,6 +12,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.turnero.api.dto.AdminAvailabilityResponse;
 import com.turnero.api.dto.AppointmentRequestDto;
+import com.turnero.api.dto.AppointmentUpdateRequestDto;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import com.turnero.api.dto.PublicAppointmentCustomerRequestDto;
 import com.turnero.api.dto.PublicAppointmentRequestDto;
 import com.turnero.api.exception.AppointmentOverlapException;
@@ -461,6 +463,99 @@ class AppointmentConcurrencyPostgresIT {
         assertThatThrownBy(() -> admin.saveAppointment(firstRequest))
                 .isInstanceOf(com.turnero.api.exception.ResourceNotFoundException.class);
         assertThat(persistedAppointments()).isEmpty();
+    }
+
+    @Test
+    void patchUsesOwnSlotAndCurrentServiceThenClearsOnlyTheSpecifiedNote() throws Exception {
+        setPublicInterval(30);
+        firstRequest.setCustomerNotes("Preservar");
+        firstRequest.setInternalNotes("Borrar");
+        Long id = admin.saveAppointment(firstRequest).getId();
+        var now = LocalDateTime.now(BUSINESS_ZONE);
+        var service = services.saveAndFlush(ServiceOffering.builder().businessId(businessId)
+                .name("Barba").durationMinutes(15).priceCents(1250)
+                .status(ServiceOfferingStatus.ACTIVE).createdAt(now).updatedAt(now).build());
+        assignments.saveAndFlush(StaffServiceOffering.builder().staffMemberId(staffMemberId)
+                .serviceOfferingId(service.getId()).build());
+        var requested = startsAt.plusMinutes(15).atZone(BUSINESS_ZONE).toInstant();
+        http().perform(patch("/api/v1/appointments/{id}", id).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"customer_id":%d,"service_offering_id":%d,"starts_at":"%s","internal_notes":null}
+                                """.formatted(secondCustomerId, service.getId(), requested)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.durationMinutes").value(15))
+                .andExpect(jsonPath("$.priceCents").value(1250));
+        var saved = appointments.findById(id).orElseThrow();
+        assertThat(saved.getStartsAt()).isEqualTo(startsAt.plusMinutes(15));
+        assertThat(saved.getEndsAt()).isEqualTo(startsAt.plusMinutes(30));
+        assertThat(saved.getCustomerId()).isEqualTo(secondCustomerId);
+        assertThat(saved.getInternalNotes()).isNull();
+        assertThat(saved.getCustomerNotes()).isEqualTo("Preservar");
+        assertThat(saved.getStatus()).isEqualTo(AppointmentStatus.CONFIRMED);
+    }
+
+    @Test
+    void patchChecksScheduleAndAssignmentWithoutPartialChanges() throws Exception {
+        var id = admin.saveAppointment(firstRequest).getId();
+        var occupied = admin.saveAppointment(adminRequest(secondCustomerId, secondStaffMemberId, startsAt));
+        var before = appointments.findById(id).orElseThrow();
+        var change = AppointmentUpdateRequestDto.builder().staffMemberId(secondStaffMemberId)
+                .customerId(secondCustomerId).internalNotes("Changed").build();
+        http().perform(patch("/api/v1/appointments/{id}", id).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(change)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SLOT_UNAVAILABLE"));
+        assertThat(appointments.findById(id).orElseThrow()).usingRecursiveComparison().isEqualTo(before);
+        jdbc.update("UPDATE appointments SET status='CANCELLED' WHERE id=?", occupied.getId());
+        newTransaction().executeWithoutResult(tx -> {
+            admin.updateAppointment(id, change);
+            appointments.flush();
+            tx.setRollbackOnly();
+        });
+        assertThat(appointments.findById(id).orElseThrow()).usingRecursiveComparison().isEqualTo(before);
+        assertThat(admin.updateAppointment(id, change).getStaffMemberId()).isEqualTo(secondStaffMemberId);
+        assignments.deleteAll(assignments.findAllByStaffMemberId(staffMemberId));
+        change.setStaffMemberId(staffMemberId);
+        http().perform(patch("/api/v1/appointments/{id}", id).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(change)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("STAFF_SERVICE_MISMATCH"));
+        assertThat(appointments.findById(id).orElseThrow().getStaffMemberId()).isEqualTo(secondStaffMemberId);
+    }
+
+    @Test
+    void patchScopesAppointmentAndReplacementReferencesToBusiness() throws Exception {
+        var id = admin.saveAppointment(firstRequest).getId();
+        var before = appointments.findById(id).orElseThrow();
+        long other = jdbc.queryForObject("""
+                INSERT INTO businesses(name,slug,timezone,status,onboarding_status,created_at,updated_at)
+                VALUES ('Other',?,'UTC','ACTIVE','READY',now(),now()) RETURNING id
+                """, Long.class, UUID.randomUUID().toString());
+        jdbc.update("UPDATE customers SET business_id=? WHERE id=?", other, secondCustomerId);
+        jdbc.update("UPDATE staff_members SET business_id=? WHERE id=?", other, secondStaffMemberId);
+        long foreignService = services.saveAndFlush(ServiceOffering.builder().businessId(other)
+                .name("Other").durationMinutes(30).priceCents(1000).status(ServiceOfferingStatus.ACTIVE)
+                .createdAt(startsAt).updatedAt(startsAt).build()).getId();
+        for (var request : List.of(AppointmentUpdateRequestDto.builder().customerId(secondCustomerId).build(),
+                AppointmentUpdateRequestDto.builder().staffMemberId(secondStaffMemberId).build(),
+                AppointmentUpdateRequestDto.builder().serviceOfferingId(foreignService).build())) {
+            http().perform(patch("/api/v1/appointments/{id}", id).contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(request))).andExpect(status().isNotFound());
+        }
+        when(context.getCurrentBusinessId()).thenReturn(other);
+        http().perform(patch("/api/v1/appointments/{id}", id).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"internal_notes":"foreign"}
+                                """)).andExpect(status().isNotFound());
+        assertThat(appointments.findById(id).orElseThrow()).usingRecursiveComparison().isEqualTo(before);
+    }
+
+    @Test
+    void concurrentCreationAndReschedulingCannotTakeTheSameSlot() throws Exception {
+        var id = admin.saveAppointment(adminRequest(secondCustomerId, staffMemberId, startsAt.plusHours(1))).getId();
+        var change = AppointmentUpdateRequestDto.builder().startsAt(firstRequest.getStartsAt()).build();
+        contend(() -> reserveAdmin(firstRequest),
+                () -> new Booking(admin.updateAppointment(id, change).getId(), null), false, true);
+        assertThat(appointments.findById(id).orElseThrow().getStartsAt()).isEqualTo(startsAt.plusHours(1));
+        assertThat(persistedAppointments()).hasSize(2);
     }
 
     private AppointmentRequestDto quickCustomerRequest() {

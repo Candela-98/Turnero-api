@@ -154,7 +154,7 @@ class StaffStatusPostgresIT {
     @Test void rejectsAdminReprogrammingButAllowsNotesForInactiveHistoricalProfessional() {
         var history = appointment(AppointmentStatus.COMPLETED, start.minusDays(6));
         members.deleteStaffMember(member.getId());
-        assertThatThrownBy(() -> admin.updateAppointment(history.getId(),AppointmentUpdateRequestDto.builder().startsAt(start).build())).isInstanceOf(InvalidStateTransitionException.class);
+        assertThatThrownBy(() -> admin.updateAppointment(history.getId(),AppointmentUpdateRequestDto.builder().startsAt(start.atOffset(java.time.ZoneOffset.UTC)).build())).isInstanceOf(InvalidStateTransitionException.class);
         admin.updateAppointment(history.getId(),AppointmentUpdateRequestDto.builder().internalNotes("Historical note").build());
         assertThat(appointments.findById(history.getId()).orElseThrow().getInternalNotes()).isEqualTo("Historical note");
     }

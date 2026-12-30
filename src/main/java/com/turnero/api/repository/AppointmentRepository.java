@@ -2,6 +2,8 @@ package com.turnero.api.repository;
 
 import com.turnero.api.model.Appointment;
 import com.turnero.api.model.enums.AppointmentStatus;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -16,6 +18,10 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
     List<Appointment> findAllByBusinessId(Long businessId);
 
     Optional<Appointment> findByIdAndBusinessId(Long id, Long businessId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Appointment a where a.id = :id and a.businessId = :businessId")
+    Optional<Appointment> findByIdAndBusinessIdForUpdate(Long id, Long businessId);
 
     List<Appointment> findByStaffMemberIdAndBusinessId(Long staffMemberId, Long businessId);
 
