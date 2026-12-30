@@ -1083,15 +1083,15 @@ Request con cliente rapido:
 }
 ```
 
-Response `201 Created`: appointment.
+Response `201 Created`: DTO de escritura de turno con los valores persistidos. Los campos de la respuesta conservan camelCase y los horarios se expresan en la hora local del negocio. GET detalle devuelve el DTO de lectura con offset.
 
 Reglas:
 
 - Enviar `customer_id` o `customer`, no ambos.
 - `status` inicial permitido desde admin: `PENDING` o `CONFIRMED`.
-- Backend calcula `ends_at`, `duration_minutes` y `price_cents`.
+- Backend calcula `ends_at`, `duration_minutes`, `price_cents` y `source=ADMIN`. Si el cliente envía esos campos, se rechaza el request con `400`.
 - Backend valida que el staff ofrezca el servicio.
-- Backend valida disponibilidad y solapamiento.
+- Backend revalida el slot futuro dentro de la transacción, con bloqueo del profesional y el mismo cálculo de disponibilidad administrativa. `starts_at` requiere offset. Si el cliente es rápido, se crea en la misma transacción que el turno.
 
 Errores:
 
@@ -1203,8 +1203,7 @@ Reglas de query:
 - Usar `from` y `to` para rango.
 - No enviar `date` junto con `from/to`.
 - `from` y `to` son fechas en timezone del negocio.
-- Rango maximo recomendado MVP: 31 dias.
-- Si el rango se usa para booking publico, tambien debe respetar `booking_settings.booking_window_days`.
+- Rango inclusivo de hasta 31 días calendario. Con `from=to` se mantiene la respuesta por rango. Parámetros incompatibles, rango invertido o de más de 31 días devuelven `400` con el formato de error administrativo.
 
 Response diaria `200 OK`:
 
@@ -1254,7 +1253,10 @@ Response por rango `200 OK`:
 
 Reglas:
 
-- Usa `business_hours`, `staff_working_hours`, `availability_exceptions`, appointments bloqueantes y duracion del servicio.
+- El servicio debe caber completo en el horario efectivo de `business_hours`, `staff_working_hours` y `availability_exceptions`. Los turnos `PENDING` y `CONFIRMED` bloquean los horarios que se superponen.
+- La consulta administrativa diaria o por rango ofrece inicios cada 15 minutos desde la apertura efectiva del profesional. El alta revalida ese mismo intervalo. Con dos turnos de 09:00 a 09:15 y de 09:30 a 09:45, el inicio de las 09:15 admite un servicio de 15 minutos y excluye uno de 30.
+- `timezone` es la zona IANA del negocio autenticado. Cada slot lleva el offset de sus extremos. Para una hora repetida se usa el primer offset. La disponibilidad omite slots con extremos inexistentes o cuya duración real cambiaría al resolver los offsets.
+- Una consulta válida sin disponibilidad responde `200` con `slots: []`. El rango incluye cada fecha solicitada en orden, también los días vacíos. Servicio y profesional se resuelven dentro del negocio.
 - `exclude_appointment_id` se usa al editar para no bloquearse contra el mismo appointment.
 
 ## Public booking
@@ -1368,7 +1370,7 @@ Response `200 OK`:
 Reglas:
 
 - Respeta `booking_window_days` y `min_notice_hours`.
-- Respeta `slot_interval_minutes`.
+- La consulta y el alta públicas respetan `slot_interval_minutes` desde la apertura efectiva, tanto para un profesional específico como para `any`. El servidor elige la regla según el endpoint. Si un turno administrativo ocupa ese horario, el profesional deja de estar disponible para esa reserva. Con `any` todavía puede reservarse con otro profesional disponible.
 - Excluye slots ocupados por appointments `PENDING` o `CONFIRMED`.
 - Si `staff_member_id` es numerico, debe ofrecer el servicio.
 - Si `staff_member_id=any`, el backend devuelve slots donde exista al menos un staff asignable.

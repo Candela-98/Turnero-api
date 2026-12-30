@@ -8,11 +8,13 @@ El listado exige conjuntamente el negocio del slug y ese titular explícito.
 
 V1006__appointment_customer_ownership.sql se agrega después de V1005 de TURN-120.
 Se verificó la disponibilidad de V1006 en la base de TURN-120, origin/develop y las referencias
-locales antes de crear el archivo. La base de trabajo es el commit 7c75d9a de TURN-120.
+locales antes de crear el archivo. La base original de TURN-121 fue 7c75d9a de TURN-120.
+La integración actual usa 7c8e65e de feature/customer-google-session-v1 (PR #92).
 
 Todos los turnos anteriores reciben owner_user_id=NULL. No hay backfill por ficha, email,
 teléfono, source, rol o sesión. Los caminos actuales de reserva invitada y alta admin también
-mantienen NULL. Vincular Customer durante un login conserva ese resultado.
+mantienen NULL. Un vínculo posterior entre una ficha y una identidad tampoco transfiere
+la titularidad de los turnos de esa ficha.
 
 fk_appointments_owner_user referencia users(id). fk_appointments_owner_profile referencia
 customers(business_id,id,user_id), cuya clave única se agrega en la misma migración.
@@ -95,13 +97,20 @@ customer_id, user_id y negocio del slug.
 auth/me y el listado exigen negocio ACTIVE. Logout conserva la posibilidad de revocar en un
 negocio inactivo, el 204 idempotente y la expiración de cookie ante una sesión ya inválida.
 Login conserva la verificación externa de Google antes del bloqueo de escritura de Customer.
-La extracción no cambia el camino de resolución o aprovisionamiento durante ese login.
+El login recupera una ficha por el vínculo estable entre negocio y usuario, incluso si
+cambia el correo de Google. Sin ese vínculo, cualquier coincidencia de correo en el negocio
+(incluidas fichas archivadas o bloqueadas) devuelve 409 CUSTOMER_IDENTITY_CONFLICT sin
+datos de la ficha ni cookie nueva. No se crea una identidad, ficha o sesión y se conservan
+los turnos existentes. La titularidad de la ficha requiere confirmación del negocio.
+Sin coincidencias, el alta normal sigue disponible.
 
 El listado sólo lee. El bloqueo por negocio de TURN-120 continúa reservado a sus escrituras.
 
 ## Ediciones y convivencia con admin
 
-AppointmentMapper ignora ownerUserId al crear desde el DTO admin. Las ediciones sobre la entidad
+El POST administrativo usa campos en snake_case y starts_at con offset. Si el cuerpo incluye
+owner_user_id, la API rechaza la solicitud con 400 antes de crear el turno. En un alta válida,
+AppointmentServiceImpl construye el turno con owner_user_id NULL. Las ediciones sobre la entidad
 existente conservan ese campo. Un intento de cambiar customerId en un turno con titularidad
 recibe 409 INVALID_STATE_TRANSITION antes de modificar campos. La misma ficha sigue siendo
 válida en una edición. Los turnos con titular NULL conservan la reasignación administrativa.
@@ -198,13 +207,16 @@ existente; su integración no forma parte de este cambio backend.
 
 CustomerAppointmentReadPostgresIT prueba vacío, paginación, desempates, fechas/estados,
 dos identidades, dos negocios, scopes, expiración, logout, conflictos de reasignación y rollback,
-privacidad, referencias históricas y exclusión de invitados vinculados posteriormente.
+privacidad y referencias históricas. Comprueba por separado el rechazo del login por correo
+histórico y la exclusión de reservas invitadas en una ficha con vínculo estable explícito.
+También verifica el rechazo de owner_user_id en el alta admin y la titularidad nula después
+de un alta legítima o de la reasignación de un turno heredado.
 FlywayMigrationTest verifica desde V1005 la conservación del contenido anterior, las sesiones
 legacy y la ausencia de titularidad tanto antes como después de vincular fichas.
 Las regresiones HTTP de TURN-120 verifican la extracción compartida de sesión.
 
 
-## Validación automatizada del 20/11/2026
+## Validación histórica del 20/11/2026 (anterior a la actualización de TURN-120)
 
 - Primera corrida focalizada con 101 aprobadas, cero fallas/errores y cero omisiones.
 - Suite completa con 864 aprobadas, cero fallas/errores y cinco omisiones optativas de

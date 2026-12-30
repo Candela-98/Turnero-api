@@ -10,5 +10,7 @@ public interface StaffServiceOfferingRepository extends JpaRepository<StaffServi
 
     List<StaffServiceOffering> findAllByServiceOfferingId(Long serviceOfferingId);
 
+    boolean existsByStaffMemberIdAndServiceOfferingId(Long staffMemberId, Long serviceOfferingId);
+
     void deleteAllByStaffMemberId(Long staffMemberId);
 }
