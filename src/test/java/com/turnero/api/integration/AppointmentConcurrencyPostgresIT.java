@@ -4,16 +4,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.turnero.api.context.CurrentBusinessContext;
 import com.turnero.api.controller.AppointmentController;
 import com.turnero.api.controller.PublicBookingController;
+import com.turnero.api.controller.PublicCancellationController;
 import com.turnero.api.dto.CustomerRequestDto;
 import com.turnero.api.exception.GlobalExceptionHandler;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.RequestBuilder;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.turnero.api.dto.AdminAvailabilityResponse;
 import com.turnero.api.dto.AppointmentRequestDto;
 import com.turnero.api.dto.AppointmentUpdateRequestDto;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import com.turnero.api.dto.PublicAppointmentCustomerRequestDto;
 import com.turnero.api.dto.PublicAppointmentRequestDto;
 import com.turnero.api.exception.AppointmentOverlapException;
@@ -57,6 +59,8 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -104,6 +108,7 @@ class AppointmentConcurrencyPostgresIT {
     @Autowired AdminAvailabilityService adminAvailability;
     @Autowired AppointmentController controller;
     @Autowired PublicBookingController publicController;
+    @Autowired PublicCancellationController cancellationController;
     @Autowired ObjectMapper json;
     @Autowired PublicBookingService booking;
     @Autowired AppointmentRepository appointments;
@@ -558,6 +563,160 @@ class AppointmentConcurrencyPostgresIT {
         assertThat(persistedAppointments()).hasSize(2);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"cancellation_reason", "cancellationReason"})
+    void cancellationPersistsReasonInDetailAndReleasesSlot(String field) throws Exception {
+        Long id = reserveAdmin(firstRequest).id();
+        var mvc = http();
+        assertThat(adminStarts(serviceOfferingId)).doesNotContain(startsAt);
+        mvc.perform(post("/api/v1/appointments/{id}/cancel", id)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"" + field + "\":\"Viaje\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.cancellationReason").value("Viaje"));
+        assertThat(appointments.findById(id).orElseThrow().getCancellationReason()).isEqualTo("Viaje");
+        mvc.perform(get("/api/v1/appointments/{id}", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cancellation_reason").value("Viaje"));
+        assertThat(adminStarts(serviceOfferingId)).contains(startsAt);
+        var day = startsAt.toLocalDate();
+        assertThat(booking.getPublicAvailability(businessSlug, day, day, serviceOfferingId, staffMemberId))
+                .extracting(slot -> slot.getStartsAt()).contains(startsAt);
+    }
+
+    @Test
+    void cancellationWithoutReasonIsStillAllowed() throws Exception {
+        firstRequest.setStatus(AppointmentStatus.PENDING);
+        Long id = reserveAdmin(firstRequest).id();
+        http().perform(post("/api/v1/appointments/{id}/cancel", id)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        assertThat(appointments.findById(id).orElseThrow().getCancellationReason()).isNull();
+    }
+
+    @Test
+    void transitionsAreScopedToTheAuthenticatedBusiness() throws Exception {
+        Long id = reserveAdmin(firstRequest).id();
+        var before = appointments.findById(id).orElseThrow();
+        when(context.getCurrentBusinessId()).thenReturn(businessId + 1);
+        var mvc = http();
+        for (String action : List.of("confirm", "cancel", "complete", "no-show")) {
+            mvc.perform(post("/api/v1/appointments/{id}/{action}", id, action)
+                            .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isNotFound());
+        }
+        assertThat(appointments.findById(id).orElseThrow()).usingRecursiveComparison().isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"cancel,CANCELLED", "complete,COMPLETED", "no-show,NO_SHOW"})
+    void terminalAppointmentsRejectEveryTransition(String finish, AppointmentStatus terminal) throws Exception {
+        Long id = reserveAdmin(firstRequest).id();
+        var mvc = http();
+        mvc.perform(post("/api/v1/appointments/{id}/{action}", id, finish)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value(terminal.name()));
+        var before = appointments.findById(id).orElseThrow();
+        for (String action : List.of("confirm", "cancel", "complete", "no-show")) {
+            mvc.perform(post("/api/v1/appointments/{id}/{action}", id, action)
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"cancellation_reason\":\"Intento\"}"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INVALID_STATE_TRANSITION"));
+        }
+        assertThat(appointments.findById(id).orElseThrow()).usingRecursiveComparison().isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"complete", "no-show"})
+    void pendingAppointmentsMustBeConfirmedBeforeAttendanceIsRecorded(String action) throws Exception {
+        firstRequest.setStatus(AppointmentStatus.PENDING);
+        Long id = reserveAdmin(firstRequest).id();
+        http().perform(post("/api/v1/appointments/{id}/{action}", id, action))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INVALID_STATE_TRANSITION"));
+        assertThat(appointments.findById(id).orElseThrow().getStatus()).isEqualTo(AppointmentStatus.PENDING);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CONFIRMED,cancel", "CONFIRMED,no-show", "PENDING,confirm"})
+    void concurrentTransitionsRejectStaleState(AppointmentStatus initial, String action) throws Exception {
+        firstRequest.setStatus(initial);
+        Booking saved = reserveAdmin(firstRequest);
+        Long id = saved.id();
+        var result = whileAppointmentWritePending(() -> {
+            if (initial == AppointmentStatus.PENDING) admin.confirmAppointment(id);
+            else admin.completeAppointment(id);
+            return saved;
+        }, post("/api/v1/appointments/{id}/{action}", id, action)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"cancellationReason\":\"Viaje\"}"));
+        result.andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INVALID_STATE_TRANSITION"));
+        var after = appointments.findById(id).orElseThrow();
+        assertThat(after.getStatus()).isEqualTo(initial == AppointmentStatus.PENDING
+                ? AppointmentStatus.CONFIRMED : AppointmentStatus.COMPLETED);
+        assertThat(after.getCancellationReason()).isNull();
+    }
+
+    @Test
+    void concurrentTransitionPreservesEditedAppointment() throws Exception {
+        Booking saved = reserveAdmin(firstRequest);
+        var edit = AppointmentUpdateRequestDto.builder().internalNotes("Nota nueva").build();
+        whileAppointmentWritePending(() -> {
+            admin.updateAppointment(saved.id(), edit);
+            return saved;
+        }, post("/api/v1/appointments/{id}/complete", saved.id())).andExpect(status().isOk());
+        var after = appointments.findById(saved.id()).orElseThrow();
+        assertThat(after.getStatus()).isEqualTo(AppointmentStatus.COMPLETED);
+        assertThat(after.getInternalNotes()).isEqualTo("Nota nueva");
+    }
+
+    @Test
+    void concurrentPublicCancellationCannotOverwriteCompletionOrConsumeToken() throws Exception {
+        var saved = reservePublic(publicRequest(publicFirstEmail, "333333333", startsAt));
+        whileAppointmentWritePending(() -> {
+            admin.completeAppointment(saved.id());
+            return saved;
+        }, post("/api/v1/public/cancellations/{token}", saved.cancelToken())
+                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INVALID_STATE_TRANSITION"));
+        assertPublicWinner(saved, AppointmentStatus.COMPLETED);
+    }
+
+    // Hold the first transaction after flush. The HTTP request owns its own transaction.
+    private ResultActions whileAppointmentWritePending(Supplier<Booking> write, RequestBuilder request)
+            throws Exception {
+        var mvc = http();
+        var release = new CountDownLatch(1);
+        var prepared = new CompletableFuture<Booking>();
+        var firstPid = new CompletableFuture<Integer>();
+        var executor = Executors.newFixedThreadPool(2);
+        Throwable failure = null;
+        try {
+            long deadline = deadlineAfter(COORDINATION_TIMEOUT);
+            var first = executor.submit(() -> heldBooking(write, firstPid, prepared, release, false));
+            getBefore(prepared, deadline);
+            int holder = getBefore(firstPid, deadline);
+            var second = executor.submit(() -> mvc.perform(request));
+            await().alias("HTTP request waiting on the appointment row")
+                    .atMost(remaining(deadline)).until(() -> {
+                        requirePending(first, "first writer");
+                        requirePending(second, "HTTP request");
+                        return jdbc.queryForObject("""
+                                SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                                  WHERE datname = current_database() AND wait_event_type = 'Lock'
+                                  AND ? = ANY(pg_blocking_pids(pid)) AND query ILIKE '%appointments%')
+                                """, Boolean.class, holder);
+                    });
+            release.countDown();
+            long completion = deadlineAfter(COMPLETION_TIMEOUT);
+            getBefore(first, completion);
+            return getBefore(second, completion);
+        } catch (Exception | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            release.countDown();
+            shutdown(executor, failure);
+        }
+    }
+
     private AppointmentRequestDto quickCustomerRequest() {
         var request = adminRequest(null);
         request.setCustomer(CustomerRequestDto.builder().name("Cliente rápido")
@@ -566,7 +725,7 @@ class AppointmentConcurrencyPostgresIT {
     }
 
     private MockMvc http() {
-        return MockMvcBuilders.standaloneSetup(controller, publicController)
+        return MockMvcBuilders.standaloneSetup(controller, publicController, cancellationController)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(json)).build();
     }

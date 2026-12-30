@@ -1129,46 +1129,30 @@ Devuelve `200 OK` con el turno actualizado en el formato de alta (`AppointmentRe
 - Devuelve `400` ante campos desconocidos, calculados, de estado o inválidos y `404` si el turno o una referencia no pertenece al negocio o no existe.
 - Los conflictos devuelven `409` sin cambios parciales, por ejemplo `SLOT_UNAVAILABLE`, `STAFF_SERVICE_MISMATCH` o `INVALID_STATE_TRANSITION`.
 
-### POST `/api/v1/appointments/{appointment_id}/confirm`
+### Transiciones de estado administrativas
 
-Admin autenticado.
+Requieren sesión de administrador. Cada acción devuelve `200 OK` con `AppointmentResponseDto` (camelCase y horas locales del negocio). Para refrescar el detalle con las referencias de cliente, servicio y profesional, usar el GET del turno.
 
-Response `200 OK`: appointment confirmado.
+| Acción | Estado inicial permitido | Estado final |
+| --- | --- | --- |
+| POST `/api/v1/appointments/{appointment_id}/confirm` | `PENDING` | `CONFIRMED` |
+| POST `/api/v1/appointments/{appointment_id}/cancel` | `PENDING`, `CONFIRMED` | `CANCELLED` |
+| POST `/api/v1/appointments/{appointment_id}/complete` | `CONFIRMED` | `COMPLETED` |
+| POST `/api/v1/appointments/{appointment_id}/no-show` | `CONFIRMED` | `NO_SHOW` |
 
-Reglas:
-
-- Solo `PENDING` puede pasar a `CONFIRMED`.
-
-### POST `/api/v1/appointments/{appointment_id}/cancel`
-
-Admin autenticado.
-
-Request:
+Solo `cancel` requiere un objeto JSON. El motivo es opcional. Enviar `{}` para omitirlo.
 
 ```json
 {
-  "cancellation_reason": "Cliente aviso que no puede asistir"
+  "cancellation_reason": "El cliente avisó que no puede asistir"
 }
 ```
 
-Response `200 OK`: appointment cancelado.
+También se acepta `cancellationReason` para clientes anteriores. El POST devuelve el motivo como `cancellationReason` y el GET como `cancellation_reason`. Cancelar conserva el registro y libera el horario sujeto a las demás reglas de disponibilidad.
 
-Reglas:
-
-- Setea `status = CANCELLED`.
-- No borra appointment.
-
-### POST `/api/v1/appointments/{appointment_id}/complete`
-
-Admin autenticado.
-
-Response `200 OK`: appointment completado.
-
-### POST `/api/v1/appointments/{appointment_id}/no-show`
-
-Admin autenticado.
-
-Response `200 OK`: appointment marcado como `NO_SHOW`.
+- Un turno inexistente o de otro negocio devuelve `404`.
+- Cada operación bloquea el turno antes de validar el estado. Si otra escritura terminó mientras la solicitud esperaba, se valida la transición sobre el estado actualizado.
+- Una acción inválida o repetida devuelve `409 INVALID_STATE_TRANSITION` y conserva los datos. Actualizar el detalle antes de ofrecer nuevas acciones. Los estados `CANCELLED`, `COMPLETED` y `NO_SHOW` son terminales.
 
 ## Availability/slots admin
 

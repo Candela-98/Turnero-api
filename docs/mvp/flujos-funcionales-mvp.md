@@ -424,29 +424,29 @@ Modificar datos de un appointment existente.
 - Profesional no disponible.
 - Servicio no ofrecido por profesional.
 
-## Flujo 10 - Confirmar turno pendiente
+## Flujo 10 - Gestionar el estado de un turno
 
 ### Objetivo
 
-Permitir confirmar un turno `PENDING`.
+Permitir que el administrador confirme, cancele, complete o marque la ausencia desde el detalle.
 
 ### Flujo principal
 
-1. Owner selecciona accion `Confirmar`.
-2. Backend valida que el appointment exista.
-3. Backend valida que status actual sea `PENDING`.
-4. Backend cambia status a `CONFIRMED`.
+1. El administrador elige una acción válida. Al cancelar puede incluir el motivo.
+2. El backend busca y bloquea el turno dentro del negocio autenticado, igual que al editarlo.
+3. Valida la transición sobre el estado actual y guarda el resultado en la misma transacción.
+4. El frontend actualiza el detalle, la agenda y la disponibilidad.
 
 ### Reglas
 
-- Solo `PENDING` puede confirmarse.
-- Confirmar no debe cambiar precio, servicio, cliente ni profesional.
-- Si el appointment fue cancelado, no puede confirmarse.
+- Un turno pendiente se puede confirmar o cancelar. Uno confirmado se puede cancelar, completar o marcar como ausente.
+- El cambio conserva precio, horario, servicio, cliente, profesional y notas.
+- La cancelación pública mantiene las validaciones del flujo 12 y bloquea el turno después de bloquear el token. Si el turno ya se completó, rechaza la cancelación y conserva el token sin consumir.
 
 ### Errores esperados
 
-- Appointment inexistente.
-- Estado invalido para confirmar.
+- Turno inexistente o de otro negocio (`404`).
+- Estado incompatible (`409 INVALID_STATE_TRANSITION`). Volver a consultar el turno.
 
 ## Flujo 11 - Booking publico
 

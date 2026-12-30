@@ -43,6 +43,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class PublicCancellationServiceImplTest {
@@ -350,7 +351,7 @@ class PublicCancellationServiceImplTest {
                 .isInstanceOf(InvalidPublicTokenException.class)
                 .hasMessage("Invalid public cancellation token");
 
-        verify(appointmentRepository, never()).findById(APPOINTMENT_ID);
+        verifyNoInteractions(appointmentRepository);
         verifyNoCancellationPersisted();
     }
 
@@ -366,7 +367,7 @@ class PublicCancellationServiceImplTest {
 
         verify(appointmentPublicTokenRepository)
                 .findByTokenHashAndTypeForUpdate(TOKEN_HASH, AppointmentPublicTokenType.CANCEL);
-        verify(appointmentRepository, never()).findById(APPOINTMENT_ID);
+        verifyNoInteractions(appointmentRepository);
         verifyNoCancellationPersisted();
     }
 
@@ -384,7 +385,7 @@ class PublicCancellationServiceImplTest {
                 .hasMessage("This cancellation token has already been used");
 
         assertThat(publicToken.getUsedAt()).isEqualTo(LocalDateTime.of(2026, 9, 14, 9, 0));
-        verify(appointmentRepository, never()).findById(APPOINTMENT_ID);
+        verifyNoInteractions(appointmentRepository);
         verifyNoCancellationPersisted();
     }
 
@@ -400,7 +401,7 @@ class PublicCancellationServiceImplTest {
             localDateTime.when(() -> LocalDateTime.now(BUSINESS_ZONE)).thenReturn(fixedNow);
 
             givenAuthenticatedTokenForUpdate(publicToken);
-            given(appointmentRepository.findById(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
+            given(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
             given(businessRepository.findById(BUSINESS_ID)).willReturn(Optional.of(business(BUSINESS_ZONE.getId())));
 
             assertThatThrownBy(() -> publicCancellationService.cancelPublicAppointment(
@@ -417,7 +418,7 @@ class PublicCancellationServiceImplTest {
         AppointmentPublicToken publicToken = publicToken(LocalDateTime.of(2030, 9, 15, 10, 0), null);
 
         givenAuthenticatedTokenForUpdate(publicToken);
-        given(appointmentRepository.findById(APPOINTMENT_ID)).willReturn(Optional.empty());
+        given(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> publicCancellationService.cancelPublicAppointment(
                 PLAIN_TOKEN, cancellationRequest("No puedo asistir")))
@@ -435,7 +436,7 @@ class PublicCancellationServiceImplTest {
         AppointmentPublicToken publicToken = publicToken(startsAt, null);
 
         givenAuthenticatedTokenForUpdate(publicToken);
-        given(appointmentRepository.findById(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
+        given(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
         given(businessRepository.findById(BUSINESS_ID)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> publicCancellationService.cancelPublicAppointment(
@@ -492,7 +493,7 @@ class PublicCancellationServiceImplTest {
             localDateTime.when(LocalDateTime::now).thenReturn(defaultServerNow);
 
             givenAuthenticatedTokenForUpdate(publicToken);
-            given(appointmentRepository.findById(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
+            given(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
             given(businessRepository.findById(BUSINESS_ID)).willReturn(Optional.of(business(businessZone.getId())));
             given(bookingSettingsRepository.findByBusinessId(BUSINESS_ID)).willReturn(Optional.of(bookingSettings(3)));
 
@@ -551,7 +552,7 @@ class PublicCancellationServiceImplTest {
             localDateTime.when(() -> LocalDateTime.now(BUSINESS_ZONE)).thenReturn(fixedNow);
 
             givenAuthenticatedTokenForUpdate(publicToken);
-            given(appointmentRepository.findById(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
+            given(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
             given(businessRepository.findById(BUSINESS_ID)).willReturn(Optional.of(business(BUSINESS_ZONE.getId())));
 
             assertThatThrownBy(() -> publicCancellationService.cancelPublicAppointment(
@@ -618,7 +619,7 @@ class PublicCancellationServiceImplTest {
     private void givenValidCancellationFlowForUpdate(AppointmentPublicToken publicToken, Appointment appointment,
             BookingSettings bookingSettings) {
         givenAuthenticatedTokenForUpdate(publicToken);
-        given(appointmentRepository.findById(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
+        given(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID)).willReturn(Optional.of(appointment));
         given(businessRepository.findById(BUSINESS_ID)).willReturn(Optional.of(business(BUSINESS_ZONE.getId())));
         given(bookingSettingsRepository.findByBusinessId(BUSINESS_ID)).willReturn(Optional.of(bookingSettings));
     }

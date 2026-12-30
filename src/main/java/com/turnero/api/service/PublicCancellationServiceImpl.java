@@ -101,7 +101,7 @@ public class PublicCancellationServiceImpl implements PublicCancellationService{
             throw new PublicTokenUsedException("This cancellation token has already been used");
         }
 
-        Appointment appointment = appointmentRepository.findById(publicToken.getAppointmentId())
+        Appointment appointment = appointmentRepository.findByIdForUpdate(publicToken.getAppointmentId())
                 .orElseThrow(() -> new InvalidPublicTokenException("Invalid public cancellation token"));
 
         Business business = businessRepository.findById(appointment.getBusinessId())
