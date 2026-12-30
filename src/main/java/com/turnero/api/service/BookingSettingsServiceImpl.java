@@ -5,7 +5,10 @@ import com.turnero.api.dto.BookingSettingsUpdateRequestDto;
 import com.turnero.api.exception.ResourceNotFoundException;
 import com.turnero.api.model.BookingSettings;
 import com.turnero.api.repository.BookingSettingsRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -19,6 +22,7 @@ public class BookingSettingsServiceImpl implements BookingSettingsService {
     private static final Set<Integer> ALLOWED_SLOT_INTERVALS = Set.of(15, 30, 45, 60);
 
     private final BookingSettingsRepository bookingSettingsRepository;
+    private final EntityManager entityManager;
     private final CurrentBusinessContext currentBusinessContext;
 
     @Override
@@ -29,8 +33,11 @@ public class BookingSettingsServiceImpl implements BookingSettingsService {
     }
 
     @Override
+    @Transactional
     public BookingSettings updateCurrentBookingSettings(BookingSettingsUpdateRequestDto request) {
         BookingSettings settings = getCurrentBookingSettings();
+        // Refresh before applying the patch so a concurrent writer cannot lose unrelated fields.
+        entityManager.refresh(settings, LockModeType.PESSIMISTIC_WRITE);
 
         if (request.getSlotIntervalMinutes() != null
                 && !ALLOWED_SLOT_INTERVALS.contains(request.getSlotIntervalMinutes())) {

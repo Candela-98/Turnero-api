@@ -1633,5 +1633,15 @@ La implementación, cuotas ajustables, contrato 429/503 y criterios pendientes d
 
 GET `/api/v1/customer/businesses/{slug}/appointments` usa titularidad explícita por identidad
 y negocio, cookie CUSTOMER y una proyección propia sin notas ni contactos. El contrato de
-paginación, la migración y la asignación futura de TURN-122 se documentan en
+paginación, la migración y la asignación de titularidad de TURN-122 se documentan en
 [turnos propios y titularidad](../referencias/turnos-propios-titularidad.md).
+
+## Reserva con sesión cliente — TURN-122
+
+POST `/api/v1/customer/businesses/{slug}/appointments` utiliza exclusivamente la ficha de la
+sesión CUSTOMER y guarda titularidad y turno en una sola transacción. Reutiliza las reglas de
+reserva invitada; el cuerpo no puede elegir ficha ni titular. TURN-120 rechaza con 409 las
+coincidencias históricas de correo sin vínculo estable. La configuración vigente se valida
+al aceptar el turno. El contrato, los bloqueos y la idempotencia pendiente se detallan en
+[reserva autenticada](../referencias/turnos-propios-titularidad.md#reserva-autenticada--turn-122--b3).
+La distribución de responsabilidades requiere validación con el líder antes de integrar el PR.
