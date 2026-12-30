@@ -2,6 +2,14 @@ package com.turnero.api.integration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.turnero.api.config.SessionProperties;
+import com.turnero.api.context.CurrentBusinessContext;
+import com.turnero.api.exception.AppointmentOverlapException;
+import com.turnero.api.exception.ForbiddenException;
+import com.turnero.api.model.enums.AppointmentStatus;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import java.util.concurrent.*;
 import com.turnero.api.dto.*;
 import com.turnero.api.model.AppointmentPublicToken;
 import com.turnero.api.model.enums.SessionScope;
@@ -63,6 +71,8 @@ class CustomerAppointmentBookingPostgresIT {
     @Autowired SessionService sessions;
     @Autowired SessionProperties properties;
     @Autowired PublicBookingService guestBooking;
+    @Autowired BookingSettingsService settings;
+    @MockitoBean CurrentBusinessContext currentBusiness;
     @MockitoBean GoogleIdentityService google;
     @MockitoSpyBean AppointmentPublicTokenRepository tokens;
     String slug, otherSlug, email;
@@ -113,16 +123,44 @@ class CustomerAppointmentBookingPostgresIT {
         assertThat(count("customers")).isEqualTo(1);
     }
 
+    @Test
+    void historicalGuestCannotBeClaimedByGoogleEmail() throws Exception {
+        String address = UUID.randomUUID() + "@example.test";
+        guestRequest.getCustomer().setEmail(address);
+        var guest = guestBooking.createPublicAppointment(slug, guestRequest);
+        when(google.verify("historical")).thenReturn(new GoogleIdentityDto(address, address, true));
+
+        mvc.perform(post("/api/v1/customer/businesses/{slug}/auth/google", slug)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("id_token", "historical"))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CUSTOMER_IDENTITY_CONFLICT"))
+                .andExpect(header().doesNotExist("Set-Cookie"));
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM appointments a JOIN customers c ON c.id=a.customer_id
+                WHERE a.id=? AND a.owner_user_id IS NULL AND c.user_id IS NULL
+                """, Long.class, guest.getAppointmentId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM users WHERE auth_subject=?", Long.class, address)).isZero();
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void createsOwnedAppointmentAndListsItWithoutClaimingGuests(boolean manual) throws Exception {
         jdbc.update("UPDATE booking_settings SET manual_confirmation_enabled=? WHERE business_id=?", manual, businessId);
-        // A guest created before Google login remains unowned even though the profile is linked later.
+        // Explicit fixture link: Google login can only recover an existing relationship.
         String historicalEmail = UUID.randomUUID() + "@example.test";
         guestRequest.getCustomer().setEmail(historicalEmail);
         guestRequest.getCustomer().setPhoneNumber("987654321");
         var guest = guestBooking.createPublicAppointment(slug, guestRequest);
         when(google.verify("historical")).thenReturn(new GoogleIdentityDto(historicalEmail, historicalEmail, true));
+        long linkedUser = jdbc.queryForObject("""
+                INSERT INTO users(name,email,auth_provider,auth_subject,role,created_at,updated_at)
+                VALUES ('Linked customer',?,'GOOGLE',?,'CUSTOMER',NOW(),NOW()) RETURNING id
+                """, Long.class, historicalEmail, historicalEmail);
+        assertThat(jdbc.update("""
+                UPDATE customers SET user_id=? WHERE id=(SELECT customer_id FROM appointments WHERE id=?)
+                AND user_id IS NULL
+                """, linkedUser, guest.getAppointmentId())).isEqualTo(1);
         Cookie linked = login(slug, "historical");
         var later = new CustomerAppointmentRequestDto(request.serviceOfferingId(), "any", request.startsAt().plusHours(1), null);
         var result = mvc.perform(post(path(slug)).cookie(linked).contentType(MediaType.APPLICATION_JSON)
@@ -382,8 +420,7 @@ class CustomerAppointmentBookingPostgresIT {
             int pid = holder.get(10, java.util.concurrent.TimeUnit.SECONDS);
             var booking = executor.submit(() -> authenticated.createCustomerAppointment(slug, alice.getValue(), request));
             try {
-                org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.queryForObject(
-                        "SELECT count(*) FROM pg_stat_activity WHERE ?=ANY(pg_blocking_pids(pid))", Integer.class, pid) > 0);
+                awaitBlockedBy(pid);
                 assertThat(booking.isDone()).isFalse();
             } finally {
                 release.countDown();
@@ -405,6 +442,88 @@ class CustomerAppointmentBookingPostgresIT {
             executor.shutdownNow();
             assertThat(executor.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,disabled", "false,disabled", "true,window", "false,notice",
+            "true,interval", "false,interval", "true,manual", "false,manual"})
+    void appliesAdminSettingsCommittedWhileWaitingForStaff(boolean signedIn, String change) throws Exception {
+        when(currentBusiness.getCurrentBusinessId()).thenReturn(businessId);
+        var patch = new BookingSettingsUpdateRequestDto();
+        switch (change) {
+            case "disabled" -> patch.setPublicBookingEnabled(false);
+            case "window" -> patch.setBookingWindowDays(1);
+            case "notice" -> patch.setMinNoticeHours(96);
+            case "manual" -> patch.setManualConfirmationEnabled(true);
+            case "interval" -> {
+                patch.setSlotIntervalMinutes(60);
+                guestRequest.setStartsAt(request.startsAt().plusMinutes(30));
+                request = new CustomerAppointmentRequestDto(request.serviceOfferingId(), request.staffMemberId(),
+                        guestRequest.getStartsAt(), null);
+            }
+            default -> throw new AssertionError(change);
+        }
+        guestRequest.getCustomer().setEmail("other-" + email);
+        jdbc.update("UPDATE customers SET status='INACTIVE' WHERE id=?", customerId(alice));
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            Future<PublicAppointmentResponseDto> booking = new TransactionTemplate(transactions).execute(tx -> {
+                jdbc.execute("SET LOCAL statement_timeout='20s'");
+                jdbc.queryForObject("SELECT id FROM staff_members WHERE id=? FOR UPDATE", Long.class,
+                        Long.parseLong(request.staffMemberId()));
+                int pid = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                var pending = workers.submit(() -> signedIn
+                        ? authenticated.createCustomerAppointment(slug, alice.getValue(), request)
+                        : guestBooking.createPublicAppointment(slug, guestRequest));
+                awaitBlockedBy(pid);
+                var update = workers.submit(() -> settings.updateCurrentBookingSettings(patch));
+                assertThatCode(() -> update.get(10, TimeUnit.SECONDS)).doesNotThrowAnyException();
+                assertThat(pending.isDone()).isFalse();
+                return pending;
+            });
+            if ("manual".equals(change)) {
+                var result = booking.get(10, TimeUnit.SECONDS);
+                assertThat(result.getStatus()).isEqualTo(AppointmentStatus.PENDING);
+                assertThat(jdbc.queryForObject("SELECT status FROM appointments WHERE id=?", String.class,
+                        result.getAppointmentId())).isEqualTo("PENDING");
+                assertThat(tokenCount()).isOne();
+            } else {
+                Class<? extends Throwable> expected = switch (change) {
+                    case "disabled" -> ForbiddenException.class;
+                    case "interval" -> AppointmentOverlapException.class;
+                    default -> ResponseStatusException.class;
+                };
+                assertThatThrownBy(() -> booking.get(10, TimeUnit.SECONDS))
+                        .isInstanceOf(ExecutionException.class).hasCauseInstanceOf(expected);
+                noReservation();
+                assertThat(jdbc.queryForObject("SELECT status FROM customers WHERE id=?", String.class,
+                        customerId(alice))).isEqualTo("INACTIVE");
+            }
+        }
+    }
+
+    @Test
+    void settingsWriterWaitsUntilAcceptedAppointmentAndTokenCommit() throws Exception {
+        when(currentBusiness.getCurrentBusinessId()).thenReturn(businessId);
+        var patch = new BookingSettingsUpdateRequestDto();
+        patch.setPublicBookingEnabled(false);
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            Future<?> update = new TransactionTemplate(transactions).execute(tx -> {
+                int pid = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                authenticated.createCustomerAppointment(slug, alice.getValue(), request);
+                var pending = worker.submit(() -> settings.updateCurrentBookingSettings(patch));
+                awaitBlockedBy(pid);
+                return pending;
+            });
+            update.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(count("appointments")).isOne();
+        assertThat(tokenCount()).isOne();
+        assertThat(settings.getCurrentBookingSettings().isPublicBookingEnabled()).isFalse();
+    }
+
+    private void awaitBlockedBy(int pid) {
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.queryForObject(
+                "SELECT count(*) FROM pg_stat_activity WHERE ?=ANY(pg_blocking_pids(pid))", Integer.class, pid) > 0);
     }
 
     private long business(String businessSlug) {

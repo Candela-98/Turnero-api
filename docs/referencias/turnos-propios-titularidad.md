@@ -124,17 +124,14 @@ POST `/api/v1/customer/businesses/{slug}/appointments` requiere la cookie CUSTOM
 por TURN-120. Obtiene negocio, ficha y titular exclusivamente de `CustomerSessionResolver`.
 Una identidad OWNER puede reservar con sesión CUSTOMER; la cookie ADMIN no autentica este POST.
 
-### Decisión provisional pendiente de validación con el líder
+### Identidad y titularidad tras actualizar TURN-121
 
-La vinculación o creación de ficha permanece en el login de TURN-120: vínculo estable primero;
-sin vínculo, una coincidencia única de email Google verificado sobre ficha libre, o creación
-si no hay coincidencias. No se vincula por teléfono ni se adjudica historial anterior.
-
-TURN-122 reutiliza esa distribución y no vuelve a resolver contactos. Una sesión CUSTOMER válida
-ya identifica una ficha vinculada. El POST revalida negocio, vínculo, estado y bloqueo sobre esa
-ficha después de adquirir los locks; si el vínculo no corresponde, rechaza sin buscar ni crear
-otra ficha. Esta decisión fue autorizada provisionalmente para implementar y probar; **no está
-aprobada por el líder y requiere su validación antes de integrar el PR**.
+La base actual es `0a64aca` de TURN-121 e incluye `7c8e65e` de TURN-120.
+Google recupera un vínculo estable o permite un alta sin coincidencias. Una ficha histórica
+con el mismo correo y sin vínculo estable requiere confirmación del negocio. El login devuelve
+409 CUSTOMER_IDENTITY_CONFLICT incluso ante una única coincidencia. El teléfono tampoco
+acredita titularidad. La reserva autenticada usa la ficha de la sesión y nunca intenta
+resolver otra por contacto. Una vinculación posterior no transfiere reservas invitadas.
 
 ### Request y respuesta
 
@@ -182,10 +179,26 @@ Sólo cambia la resolución de ficha: contactos del invitado o ficha ya autentic
 El núcleo recibe el negocio ya resuelto: del contexto CUSTOMER para el autenticado, y de la
 búsqueda por slug para el invitado. No vuelve a elegir el negocio para crear la reserva.
 
-El orden es profesional → negocio → ficha, compatible con la reserva invitada existente.
-Se revalida disponibilidad después del lock del profesional. La ficha se refresca después de
-los locks de negocio y ficha para observar cambios de vínculo, archivo o bloqueo. La sesión
-se refresca y valida nuevamente tras la espera, incluyendo expiración y revocación.
+### Aceptación y orden de bloqueos
+
+`BookingAcceptancePolicy` recibe la hora local del negocio como argumento. Comprueba
+habilitación, ventana (hoy cuenta como primer día) y anticipación mínima inclusiva.
+La validación inicial descarta solicitudes inválidas. El estado inicial definitivo se decide
+al aceptar la reserva, con una nueva lectura del reloj y de la configuración.
+
+1. Ambos POST bloquean al profesional y revalidan el horario.
+2. Bloquean el negocio y luego la ficha o las coincidencias de contacto. Se refrescan los
+   datos para detectar cambios de negocio, vínculo, archivo o bloqueo.
+3. La reserva refresca la fila de configuración con `PESSIMISTIC_READ`. Si cambió el intervalo
+   se comprueba de nuevo la disponibilidad con la grilla vigente. La sesión CUSTOMER se
+   refresca y valida después de la espera para detectar expiración o revocación.
+4. Se aplican las reglas vigentes y se asigna PENDING con confirmación manual o CONFIRMED
+   sin ella. El bloqueo de configuración se conserva hasta que termina la transacción.
+
+La edición de configuración toma únicamente el bloqueo de escritura sobre esa fila y
+la refresca antes de aplicar el PATCH. Si el cambio confirma primero, la reserva usa las
+reglas nuevas. Si la reserva ya tomó el bloqueo compartido, el cambio espera al cierre
+de la transacción. El alta administrativa de turnos conserva su grilla y su flujo propio.
 
 Una ficha INACTIVE no bloqueada se restaura como en el flujo invitado. Una ficha bloqueada
 no se restaura. La restauración y la creación del turno/token pertenecen a la transacción del
@@ -231,11 +244,24 @@ JAVA_TOOL_OPTIONS=-XX:+UseSerialGC se aplicó al proceso local, como en TURN-120
 Los resultados de la ejecución están en build/reports/tests/test/index.html.
 El recorrido de creación autenticada y consulta posterior corresponde a TURN-122.
 
-## Validación de TURN-122 del 25/11/2026
+## Decisiones pendientes de TURN-122
+
+El P1 de idempotencia sigue abierto. Un reintento con `any` aún puede crear otro turno
+si se pierde la respuesta. Antes de implementar hay que acordar con el BFF el alcance
+y ciclo de la clave por intento, la prueba de posesión para invitados, la comparación
+del cuerpo y el error por reutilización incompatible. También falta definir cómo serializar
+intentos concurrentes y guardar el resultado con el turno de forma atómica, cómo recuperar
+la respuesta sin exponer ni reactivar el token de cancelación y cuánto tiempo conservar
+la protección. Hoy sólo se persiste el hash del token. No hay nueva cookie ni cifrado de respuesta.
+
+El tratamiento de horas ambiguas, horarios inexistentes y persistencia UTC sigue pendiente
+de acuerdo con Xavi. Se conserva el contrato temporal actual.
+
+## Validación histórica de TURN-122 del 25/11/2026
 
 Implementación preparada sobre `55720c1f1445420d9ac6ae3e60571ce92caea93b` de TURN-121,
-en `feature/customer-authenticated-booking-v1`. Sin migraciones nuevas. La regla provisional
-indicada arriba continúa pendiente de validación con el líder antes de integrar el PR.
+en `feature/customer-authenticated-booking-v1`. Sin migraciones nuevas. La regla provisional de vinculación
+por correo de aquella versión quedó reemplazada por el rechazo histórico de TURN-120.
 
 - Suite completa: 928 casos, 923 aprobados, cero fallas/errores y cinco omisiones de la auditoría
   optativa `MvpQueryPlanPostgresIT`.
@@ -259,7 +285,7 @@ Entorno: Java 21, Gradle 8.14.2, PostgreSQL 16 con Testcontainers y
 El reporte local está en `build/reports/tests/test/index.html` y la cobertura en
 `build/reports/jacoco/test/html/index.html`.
 
-## Revisión de TURN-122 contra 55720c1
+## Revisión histórica de TURN-122 contra 55720c1
 
 Se retiró una segunda resolución por slug dentro del núcleo de creación: el POST autenticado
 ahora pasa directamente el negocio del contexto validado. Una prueba unitaria verifica que

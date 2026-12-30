@@ -481,7 +481,7 @@ class PublicBookingServiceImplTest {
                 .willReturn(Optional.of(staff(staffId, "Professional", StaffMemberStatus.ACTIVE)));
         given(staffServiceOfferingRepository.findAllByServiceOfferingId(serviceId))
                 .willReturn(List.of(relation(staffId, serviceId)));
-        given(availabilityService.getAvailableSlotsForBusiness(BUSINESS_ID, start.toLocalDate(), start.toLocalDate(), serviceId, staffId, null))
+        given(availabilityService.getPublicSlots(BUSINESS_ID, start.toLocalDate(), start.toLocalDate(), serviceId, staffId))
                 .willReturn(List.of(slot(start, start.plusMinutes(30))));
         given(staffMemberRepository.findByIdAndBusinessIdForUpdate(staffId, BUSINESS_ID))
                 .willReturn(Optional.of(staff(staffId, "Professional", StaffMemberStatus.ACTIVE)));

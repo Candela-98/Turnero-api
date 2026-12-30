@@ -6,6 +6,7 @@ import com.turnero.api.model.*;
 import com.turnero.api.model.enums.*;
 import com.turnero.api.repository.*;
 import com.turnero.api.security.PublicTokenHasher;
+import jakarta.persistence.LockModeType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -17,6 +18,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import java.time.LocalDate;
 
@@ -136,18 +138,13 @@ public class PublicBookingServiceImpl implements PublicBookingService, CustomerA
     }
 
     private PublicBookingContext resolvePublicBookingContext(Business business) {
-        if (business.getStatus() != BusinessStatus.ACTIVE) {
-            throw new ForbiddenException("Public booking is not available");
-        }
+        BookingAcceptancePolicy.requireActive(business.getStatus());
 
         BookingSettings bookingSettings = bookingSettingsRepository
                 .findByBusinessId(business.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Booking settings not found"));
 
-        if (!bookingSettings.isPublicBookingEnabled()) {
-            throw new ForbiddenException("Public booking is disabled");
-        }
-
+        BookingAcceptancePolicy.requireEnabled(bookingSettings);
         return new PublicBookingContext(business, bookingSettings);
     }
 
@@ -172,25 +169,13 @@ public class PublicBookingServiceImpl implements PublicBookingService, CustomerA
 
         LocalDate today = LocalDate.now(businessZone);
 
-        int bookingWindowDays = context.bookingSettings().getBookingWindowDays();
-
-        if (bookingWindowDays <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Booking window must be greater than zero");
-        }
-
-        LocalDate maxBookingDate = today.plusDays(bookingWindowDays - 1L);
-
+        LocalDate maxBookingDate = BookingAcceptancePolicy.lastBookingDate(context.bookingSettings(), today);
         if (from.isBefore(today) || to.isAfter(maxBookingDate)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Requested dates are outside the public booking window");
         }
 
-        int minNoticeHours = context.bookingSettings().getMinNoticeHours();
-
-        if (minNoticeHours < 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Minimum notice hours cannot be negative");
-        }
-
-        LocalDateTime minimumAllowedStart = LocalDateTime.now(businessZone).plusHours(minNoticeHours);
+        LocalDateTime minimumAllowedStart = BookingAcceptancePolicy.earliestStart(
+                context.bookingSettings(), LocalDateTime.now(businessZone));
 
         if (staffMemberId == null) {
 
@@ -372,37 +357,9 @@ public class PublicBookingServiceImpl implements PublicBookingService, CustomerA
         return resolveSpecificStaffMember(businessId, serviceOfferingId, parsedStaffMemberId, startsAt);
     }
 
-    private void validatePublicBookingDateTime(Business business, BookingSettings bookingSettings, LocalDateTime startsAt) {
-
-        ZoneId businessZone = ZoneId.of(business.getTimezone());
-
-        LocalDate today = LocalDate.now(businessZone);
-
-        int bookingWindowDays = bookingSettings.getBookingWindowDays();
-
-        if (bookingWindowDays <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Booking window must be greater than zero");
-        }
-
-        LocalDate maxBookingDate = today.plusDays(bookingWindowDays - 1L);
-
-        LocalDate appointmentDate = startsAt.toLocalDate();
-
-        if (appointmentDate.isBefore(today) || appointmentDate.isAfter(maxBookingDate)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Requested date is outside the public booking window");
-        }
-
-        int minNoticeHours = bookingSettings.getMinNoticeHours();
-
-        if (minNoticeHours < 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Minimum notice hours cannot be negative");
-        }
-
-        LocalDateTime minimumAllowedStart = LocalDateTime.now(businessZone).plusHours(minNoticeHours);
-
-        if (startsAt.isBefore(minimumAllowedStart)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Appointment does not meet the minimum notice requirement");
-        }
+    private AppointmentStatus evaluateBooking(Business business, BookingSettings settings, LocalDateTime start) {
+        return BookingAcceptancePolicy.evaluate(business.getStatus(), settings, start,
+                LocalDateTime.now(ZoneId.of(business.getTimezone())));
     }
 
     private String generatePublicToken() {
@@ -454,7 +411,7 @@ public class PublicBookingServiceImpl implements PublicBookingService, CustomerA
                 request.getStaffMemberId(), request.getStartsAt(), request.getCustomerNotes()),
                 business -> customerService.findOrCreateCustomerForBusiness(business.getId(),
                         request.getCustomer().getName(), request.getCustomer().getEmail(),
-                        request.getCustomer().getPhoneNumber()), null);
+                        request.getCustomer().getPhoneNumber()), () -> null);
     }
 
     @Override
@@ -462,21 +419,22 @@ public class PublicBookingServiceImpl implements PublicBookingService, CustomerA
     public PublicAppointmentResponseDto createCustomerAppointment(String slug, String token,
                                                                   CustomerAppointmentRequestDto request) {
         var context = customerSessions.requireActive(slug, token);
-        return createAppointment(resolvePublicBookingContext(context.business()), request, business -> {
-            Customer customer = customerService.prepareAuthenticatedBooking(business.getId(),
-                    context.customer().getId(), context.session().getUserId());
-            // A lock wait must not let a previously loaded session hide a revocation or expiry.
-            entityManager.refresh(context.session());
-            customerSessions.requireActive(slug, token);
-            return customer;
-        }, context.session().getUserId());
+        return createAppointment(resolvePublicBookingContext(context.business()), request,
+                business -> customerService.prepareAuthenticatedBooking(business.getId(),
+                        context.customer().getId(), context.session().getUserId()),
+                () -> {
+                    // Recheck expiry and revocation after all waits, including settings.
+                    entityManager.refresh(context.session());
+                    return customerSessions.requireActive(slug, token).session().getUserId();
+                });
     }
 
     private PublicAppointmentResponseDto createAppointment(PublicBookingContext context, CustomerAppointmentRequestDto request,
-            Function<Business, Customer> resolveCustomer, Long ownerUserId) {
+            Function<Business, Customer> resolveCustomer, Supplier<Long> resolveOwner) {
         Business business = context.business();
         BookingSettings bookingSettings = context.bookingSettings();
-        validatePublicBookingDateTime(business, bookingSettings, request.startsAt());
+        evaluateBooking(business, bookingSettings, request.startsAt());
+        int initialInterval = bookingSettings.getSlotIntervalMinutes();
         ServiceOffering serviceOffering = getActiveServiceOffering(business.getId(), request.serviceOfferingId());
         StaffMember resolvedStaffMember = resolveStaffMember(business.getId(), serviceOffering.getId(),
                 request.staffMemberId(), request.startsAt());
@@ -484,8 +442,17 @@ public class PublicBookingServiceImpl implements PublicBookingService, CustomerA
         StaffMember lockedStaffMember = lockAndRevalidateStaffMember(business.getId(), serviceOffering.getId(),
                 resolvedStaffMember.getId(), request.startsAt());
         Customer customer = resolveCustomer.apply(business);
+        // Both customer paths already hold the business and customer locks. Reload the
+        // managed settings under a shared lock held through appointment and token commit.
+        entityManager.refresh(bookingSettings, LockModeType.PESSIMISTIC_READ);
+        if (initialInterval != bookingSettings.getSlotIntervalMinutes()
+                && !isSlotAvailableForStaff(business.getId(), serviceOffering.getId(), lockedStaffMember.getId(), request.startsAt())) {
+            throw new AppointmentOverlapException("The selected slot is not available");
+        }
+        Long ownerUserId = resolveOwner.get();
+        AppointmentStatus initialStatus = evaluateBooking(business, bookingSettings, request.startsAt());
         Appointment appointment = buildPublicAppointment(business, customer, serviceOffering, lockedStaffMember,
-                request, bookingSettings);
+                request, initialStatus);
         appointment.setOwnerUserId(ownerUserId);
         Appointment savedAppointment = appointmentRepository.save(appointment);
         String cancelToken = createCancellationToken(savedAppointment);
@@ -494,14 +461,10 @@ public class PublicBookingServiceImpl implements PublicBookingService, CustomerA
 
     //region Private Helper Methods
     private Appointment buildPublicAppointment(Business business, Customer customer, ServiceOffering serviceOffering,
-            StaffMember staffMember, CustomerAppointmentRequestDto request, BookingSettings bookingSettings) {
+            StaffMember staffMember, CustomerAppointmentRequestDto request, AppointmentStatus status) {
         LocalDateTime now = LocalDateTime.now();
 
         LocalDateTime endsAt = request.startsAt().plusMinutes(serviceOffering.getDurationMinutes());
-
-        AppointmentStatus status = bookingSettings.isManualConfirmationEnabled()
-                        ? AppointmentStatus.PENDING
-                        : AppointmentStatus.CONFIRMED;
 
         return Appointment.builder()
                 .businessId(business.getId())

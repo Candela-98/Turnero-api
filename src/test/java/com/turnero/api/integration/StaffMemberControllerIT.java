@@ -49,7 +49,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+// Other test contexts use create-drop and can close while this context is still cached.
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:staff_member_controller;DB_CLOSE_DELAY=-1;MODE=PostgreSQL")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Transactional

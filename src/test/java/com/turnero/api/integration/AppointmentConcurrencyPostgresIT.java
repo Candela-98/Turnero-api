@@ -674,6 +674,12 @@ class AppointmentConcurrencyPostgresIT {
     private String loginCustomer(Long customerId) {
         Customer customer = customers.findById(customerId).orElseThrow();
         String idToken = "google-" + customerId;
+        long userId = jdbc.queryForObject("""
+                INSERT INTO users(name,email,auth_provider,auth_subject,role,created_at,updated_at)
+                VALUES ('Linked customer',?,'GOOGLE',?,'CUSTOMER',NOW(),NOW()) RETURNING id
+                """, Long.class, customer.getEmail(), idToken);
+        assertThat(jdbc.update("UPDATE customers SET user_id=? WHERE id=? AND user_id IS NULL", userId, customerId))
+                .isEqualTo(1);
         when(google.verify(idToken)).thenReturn(new com.turnero.api.dto.GoogleIdentityDto(
                 idToken, customer.getEmail(), true));
         return customerAuth.login(businessSlug, idToken, null, null).token();

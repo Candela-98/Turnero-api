@@ -23,6 +23,7 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class BookingSettingsServiceImplTest {
+    @Mock private jakarta.persistence.EntityManager entityManager;
     @Mock private BookingSettingsRepository bookingSettingsRepository;
     @Mock private CurrentBusinessContext currentBusinessContext;
     @InjectMocks private BookingSettingsServiceImpl bookingSettingsService;
