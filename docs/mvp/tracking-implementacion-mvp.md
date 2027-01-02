@@ -401,3 +401,7 @@ El alta recibe cliente existente o rápido y un horario con offset. El backend v
 ## TURN-109 — Edición administrativa de turnos
 
 PATCH valida las referencias del negocio dentro de la transacción. La reprogramación comparte las reglas de alta, bloquea al profesional de destino, excluye el turno actual y recalcula precio, duración y fin. Cambiar notas o cliente mantiene los valores del turno. Las pruebas cubren el contrato HTTP, el aislamiento por negocio, el rollback ante conflictos y la competencia entre alta y edición en PostgreSQL. Integrar antes del frontend de TURN-74.
+
+## TURN-134 — Transiciones de estado para TURN-75
+
+Las cuatro acciones administrativas validan el estado bajo el mismo bloqueo que la edición. La cancelación acepta `cancellation_reason`, el alias anterior `cancellationReason` y un objeto vacío. El flujo público bloquea el turno tras validar el token y conserva sus reglas de cancelación. Las pruebas de PostgreSQL cubren la persistencia del motivo, la liberación del horario, el aislamiento entre negocios y los conflictos con edición, otras transiciones y cancelación pública. Integrar antes del frontend de TURN-75.

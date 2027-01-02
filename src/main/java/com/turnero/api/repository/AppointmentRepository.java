@@ -23,6 +23,11 @@ public interface AppointmentRepository extends JpaRepository<Appointment, Long> 
     @Query("select a from Appointment a where a.id = :id and a.businessId = :businessId")
     Optional<Appointment> findByIdAndBusinessIdForUpdate(Long id, Long businessId);
 
+    // The locked cancellation token supplies the appointment ID in the public flow.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Appointment a where a.id = :id")
+    Optional<Appointment> findByIdForUpdate(@Param("id") Long id);
+
     List<Appointment> findByStaffMemberIdAndBusinessId(Long staffMemberId, Long businessId);
 
     boolean existsByBusinessIdAndStaffMemberIdAndStatusInAndStartsAtAfter(

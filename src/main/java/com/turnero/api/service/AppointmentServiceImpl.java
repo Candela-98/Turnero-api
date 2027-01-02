@@ -205,81 +205,44 @@ public class AppointmentServiceImpl implements AppointmentService {
     }
 
     @Override
+    @Transactional
     public AppointmentResponseDto confirmAppointment(Long appointmentId) {
-        Long businessId = currentBusinessContext.getCurrentBusinessId();
-
-        Appointment appointment = appointmentRepository.findByIdAndBusinessId(appointmentId, businessId)
-                .orElseThrow(() -> new ResourceNotFoundException("Appointment not found with ID: " + appointmentId));
-
-        validateStatusTransition(appointment.getStatus(), AppointmentStatus.CONFIRMED);
-
-        appointment.setStatus(AppointmentStatus.CONFIRMED);
-        appointment.setUpdatedAt(LocalDateTime.now());
-
-        Appointment updatedAppointment = appointmentRepository.save(appointment);
-
-        log.info("Appointment with id={} businessId={} successfully confirmed.", appointmentId, businessId);
-
-        return appointmentMapper.toResponseDto(updatedAppointment);
+        return transition(appointmentId, AppointmentStatus.CONFIRMED, null);
     }
 
     @Override
+    @Transactional
     public AppointmentResponseDto cancelAppointment(Long appointmentId, AppointmentCancelRequestDto request) {
-        Long businessId = currentBusinessContext.getCurrentBusinessId();
-
-        Appointment appointment = appointmentRepository.findByIdAndBusinessId(appointmentId, businessId)
-                .orElseThrow(() -> new ResourceNotFoundException("Appointment not found with ID: " + appointmentId));
-
-        validateStatusTransition(appointment.getStatus(), AppointmentStatus.CANCELLED);
-
-        appointment.setStatus(AppointmentStatus.CANCELLED);
-
-        if (request.getCancellationReason() != null) {
-            appointment.setCancellationReason(request.getCancellationReason());
-        }
-
-        appointment.setUpdatedAt(LocalDateTime.now());
-        Appointment updatedAppointment = appointmentRepository.save(appointment);
-        log.info("Appointment with id={} businessId={} successfully cancelled.", appointmentId, businessId);
-
-        return appointmentMapper.toResponseDto(updatedAppointment);
+        return transition(appointmentId, AppointmentStatus.CANCELLED, request.getCancellationReason());
     }
 
     @Override
     @Transactional
     public AppointmentResponseDto completeAppointment(Long appointmentId) {
-        Long businessId = currentBusinessContext.getCurrentBusinessId();
-
-        Appointment appointment = appointmentRepository.findByIdAndBusinessId(appointmentId, businessId)
-                .orElseThrow(() -> new ResourceNotFoundException("Appointment not found with ID: " + appointmentId));
-
-        validateStatusTransition(appointment.getStatus(), AppointmentStatus.COMPLETED);
-
-        appointment.setStatus(AppointmentStatus.COMPLETED);
-        appointment.setUpdatedAt(LocalDateTime.now());
-
-        Appointment updatedAppointment = appointmentRepository.save(appointment);
-        log.info("Appointment with id={} businessId={} successfully completed.", appointmentId, businessId);
-
-        return appointmentMapper.toResponseDto(updatedAppointment);
+        return transition(appointmentId, AppointmentStatus.COMPLETED, null);
     }
 
     @Override
     @Transactional
     public AppointmentResponseDto markAppointmentAsNoShow(Long appointmentId) {
+        return transition(appointmentId, AppointmentStatus.NO_SHOW, null);
+    }
+
+    private AppointmentResponseDto transition(Long appointmentId, AppointmentStatus target, String cancellationReason) {
         Long businessId = currentBusinessContext.getCurrentBusinessId();
-
-        Appointment appointment = appointmentRepository.findByIdAndBusinessId(appointmentId, businessId)
+        // Share the edit lock so validation sees the state committed by the previous writer.
+        Appointment appointment = appointmentRepository.findByIdAndBusinessIdForUpdate(appointmentId, businessId)
                 .orElseThrow(() -> new ResourceNotFoundException("Appointment not found with ID: " + appointmentId));
+        validateStatusTransition(appointment.getStatus(), target);
 
-        validateStatusTransition(appointment.getStatus(), AppointmentStatus.NO_SHOW);
-        appointment.setStatus(AppointmentStatus.NO_SHOW);
-        appointment.setUpdatedAt(LocalDateTime.now());
-
-        Appointment updatedAppointment = appointmentRepository.save(appointment);
-        log.info("Appointment with id={} businessId={} marked as no-show.", appointmentId, businessId);
-
-        return appointmentMapper.toResponseDto(updatedAppointment);
+        appointment.setStatus(target);
+        if (target == AppointmentStatus.CANCELLED) {
+            appointment.setCancellationReason(cancellationReason);
+        }
+        appointment.setUpdatedAt(LocalDateTime.now(businessZone(businessId)));
+        Appointment saved = appointmentRepository.save(appointment);
+        log.info("Appointment id={} businessId={} transitioned to {}", appointmentId, businessId, target);
+        return appointmentMapper.toResponseDto(saved);
     }
 
     @Override

@@ -387,7 +387,7 @@ public class AppointmentControllerIT {
     }
 
     @Test
-    void confirmAppointment_whenNotPending_returns400() throws Exception{
+    void confirmAppointment_whenNotPending_returns409() throws Exception{
         // Given
         Customer customer = customerRepository.save(getCustomerEntity());
         ServiceOffering serviceOffering = servOfferingRepository.save(getServiceOfferingEntity());
